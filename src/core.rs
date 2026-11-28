@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use crate::bridge::BridgeEvent;
 use crate::rules::RulesFile;
+use crate::settings::{HudPosition, Settings};
 use crate::snapshot::Snapshot;
+use crate::tray::MenuAction;
 
 /// What the tray icon shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +22,17 @@ pub struct TrayView {
     pub tooltip: String,
 }
 
+/// The checkmarks of the tray menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuState {
+    /// "Show HUD".
+    pub show_hud: bool,
+    /// "HUD at top".
+    pub hud_at_top: bool,
+    /// "Pause tiling": GlazeWM is paused.
+    pub pause_tiling_checked: bool,
+}
+
 /// Something the UI must do in response to an event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -27,6 +40,8 @@ pub enum Effect {
     Tray(TrayView),
     /// Quit glaze-hud.
     Quit,
+    /// Open the board window.
+    OpenBoard,
 }
 
 /// The app core's state.
@@ -37,12 +52,61 @@ pub struct Core {
     loaded_config_path: Option<PathBuf>,
     /// The bridge's command channel; `None` for a core with no bridge.
     commands: Option<Sender<String>>,
+    settings: Settings,
+    /// Where `settings` are saved; `None` keeps them in memory only.
+    settings_path: Option<PathBuf>,
 }
 
 impl Core {
     /// A core that sends commands on the bridge's command channel.
     pub fn new(commands: Sender<String>) -> Self {
         Self { commands: Some(commands), ..Self::default() }
+    }
+
+    /// Loads the settings from `path` and saves every change there.
+    pub fn with_settings_file(mut self, path: PathBuf) -> Self {
+        self.settings = Settings::load(&path);
+        self.settings_path = Some(path);
+        self
+    }
+
+    /// The current settings.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The tray menu's checkmarks.
+    pub fn menu(&self) -> MenuState {
+        MenuState {
+            show_hud: self.settings.hud_enabled,
+            hud_at_top: self.settings.hud_position == HudPosition::Top,
+            pause_tiling_checked: self.snapshot.as_ref().is_some_and(|s| s.paused),
+        }
+    }
+
+    /// Carries out the tray menu item `action` and returns the effects it causes.
+    pub fn menu_action(&mut self, action: MenuAction) -> Vec<Effect> {
+        match action {
+            MenuAction::ShowHud => self.settings.hud_enabled = !self.settings.hud_enabled,
+            MenuAction::HudAtTop => {
+                self.settings.hud_position = match self.settings.hud_position {
+                    HudPosition::Top => HudPosition::Bottom,
+                    HudPosition::Bottom => HudPosition::Top,
+                }
+            }
+            MenuAction::PauseTiling => self.send_command("wm-toggle-pause"),
+            MenuAction::ReloadConfig => self.send_command("wm-reload-config"),
+            MenuAction::DefaultApps => return vec![Effect::OpenBoard],
+            MenuAction::Quit => return vec![Effect::Quit],
+        }
+        if matches!(action, MenuAction::ShowHud | MenuAction::HudAtTop) {
+            if let Some(path) = &self.settings_path {
+                if let Err(e) = self.settings.save(path) {
+                    tracing::warn!("cannot save settings: {e:#}");
+                }
+            }
+        }
+        vec![]
     }
 
     /// Sends a GlazeWM command (without the `command ` prefix, e.g. `wm-toggle-pause`). Its reply
@@ -126,6 +190,24 @@ mod tests {
         assert_eq!(core.apply(snap("2"), t(3)), [tray("2")]);
         assert_eq!(core.updated_at(), Some(t(3)));
         assert_eq!(core.snapshot().and_then(|s| s.focused_workspace()).map(|w| w.label()), Some("2"));
+    }
+
+    #[test]
+    fn menu_toggles_persist_and_commands_go_to_the_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut core = Core::new(tx).with_settings_file(path.clone());
+        assert_eq!(core.menu(), MenuState { show_hud: true, hud_at_top: false, pause_tiling_checked: false });
+        core.menu_action(MenuAction::ShowHud);
+        core.menu_action(MenuAction::HudAtTop);
+        let reloaded = Core::default().with_settings_file(path);
+        assert_eq!(reloaded.menu(), MenuState { show_hud: false, hud_at_top: true, pause_tiling_checked: false });
+        core.menu_action(MenuAction::PauseTiling);
+        core.menu_action(MenuAction::ReloadConfig);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["wm-toggle-pause", "wm-reload-config"]);
+        assert_eq!(core.menu_action(MenuAction::DefaultApps), [Effect::OpenBoard]);
+        assert_eq!(core.menu_action(MenuAction::Quit), [Effect::Quit]);
     }
 
     #[test]

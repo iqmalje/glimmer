@@ -1,22 +1,91 @@
 //! The tray icon adapter: a rounded tile with the focused workspace's name, and its tooltip.
 
 use anyhow::{Result, anyhow};
-use rune::{Tray, TrayEvent, TrayIcon, TraySpec};
+use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
-use crate::core::TrayView;
+use crate::core::{MenuState, TrayView};
 
 /// The tray tile's width and height in pixels.
 pub const TILE: u32 = 32;
 
-/// Creates the tray icon, calling `on_click` on a left click, showing a placeholder until the first snapshot arrives.
-pub fn create(on_click: impl Fn() + Send + Sync + 'static) -> Result<Tray> {
+/// An item of the tray menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Toggle the HUD on or off.
+    ShowHud,
+    /// Toggle the HUD between the bottom and the top of the screen.
+    HudAtTop,
+    /// Pause or resume GlazeWM's tiling.
+    PauseTiling,
+    /// Make GlazeWM reload its config.
+    ReloadConfig,
+    /// Open the board.
+    DefaultApps,
+    /// Quit glaze-hud.
+    Quit,
+}
+
+impl MenuAction {
+    /// The menu item ids, which come back in `TrayEvent::Menu`.
+    const IDS: [(MenuAction, &'static str); 6] = [
+        (Self::ShowHud, "show-hud"),
+        (Self::HudAtTop, "hud-at-top"),
+        (Self::PauseTiling, "pause-tiling"),
+        (Self::ReloadConfig, "reload-config"),
+        (Self::DefaultApps, "default-apps"),
+        (Self::Quit, "quit"),
+    ];
+
+    /// This action's menu item id.
+    fn id(self) -> &'static str {
+        Self::IDS.iter().find(|(a, _)| *a == self).map_or("", |(_, i)| i)
+    }
+
+    /// The action whose menu item has `id`.
+    fn from_id(id: &str) -> Option<Self> {
+        Self::IDS.iter().find(|(_, i)| *i == id).map(|(a, _)| *a)
+    }
+}
+
+/// The tray menu for `state`, in display order.
+pub fn menu_items(state: &MenuState) -> Vec<TrayItem> {
+    let check = |a: MenuAction, label, on| TrayItem::check(a.id(), label, on);
+    vec![
+        check(MenuAction::ShowHud, "Show HUD", state.show_hud),
+        check(MenuAction::HudAtTop, "HUD at top", state.hud_at_top),
+        check(MenuAction::PauseTiling, "Pause tiling", state.pause_tiling_checked),
+        TrayItem::Separator,
+        TrayItem::action(MenuAction::ReloadConfig.id(), "Reload GlazeWM config"),
+        TrayItem::action(MenuAction::DefaultApps.id(), "Default apps..."),
+        TrayItem::Separator,
+        TrayItem::action(MenuAction::Quit.id(), "Quit"),
+    ]
+}
+
+/// Creates the tray icon with its menu, showing a placeholder until the first snapshot arrives.
+/// `on_click` runs on a left click and `on_menu` on each picked item, both on the tray's thread.
+pub fn create(
+    state: &MenuState,
+    on_click: impl Fn() + Send + Sync + 'static,
+    on_menu: impl Fn(MenuAction) + Send + Sync + 'static,
+) -> Result<Tray> {
     let icon = TrayIcon::rgba(TILE, TILE, tile("-"));
-    Tray::new(TraySpec::new("dev.glaze-hud", "glaze-hud", icon).tooltip("glaze-hud: connecting to GlazeWM"), move |event| {
-        if matches!(event, TrayEvent::Activate { .. }) {
-            on_click();
+    let spec = TraySpec::new("dev.glaze-hud", "glaze-hud", icon)
+        .tooltip("glaze-hud: connecting to GlazeWM")
+        .menu(menu_items(state));
+    Tray::new(spec, move |event| {
+        match event {
+            TrayEvent::Activate { .. } => on_click(),
+            TrayEvent::Menu(id) => MenuAction::from_id(&id).iter().for_each(|&a| on_menu(a)),
+            _ => {}
         }
     })
-        .map_err(|e| anyhow!("create tray icon: {e}"))
+    .map_err(|e| anyhow!("create tray icon: {e}"))
+}
+
+/// Shows `state` in the tray menu.
+pub fn show_menu(tray: &Tray, state: &MenuState) {
+    tray.set_menu(menu_items(state));
 }
 
 /// Shows `view` on the tray icon.

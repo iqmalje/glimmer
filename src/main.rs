@@ -1,6 +1,7 @@
 //! glaze-hud entry point: sets up logging, keeps one instance, and runs the app from the library.
 
-use glaze_hud::{State, bridge, tray, tray_popup};
+use glaze_hud::settings::Settings;
+use glaze_hud::{Core, State, bridge, tray, tray_popup};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -10,7 +11,8 @@ fn main() -> anyhow::Result<()> {
         tracing::info!("glaze-hud is already running");
         return Ok(());
     }
-    let app = rune::App::new(glaze_hud::app_spec()).window_options(rune::WindowOptions {
+    let mut app = rune::App::new(glaze_hud::app_spec())
+        .window_options(rune::WindowOptions {
             borderless: true,
             always_on_top: true,
             resizable: false,
@@ -18,15 +20,33 @@ fn main() -> anyhow::Result<()> {
         })
         .windowless();
     let handle = app.handle();
+    let hidden = rune::WindowOptions { visible: false, ..Default::default() };
+    let board_spec = rune::AppSpec::new("glaze-hud board", (480.0, 360.0), State::default, glaze_hud::board_view);
+    let (_, board) = app.window(rune::WindowSpec::new("board", board_spec).options(hidden));
+    let settings_path = Settings::default_path()?;
+    let menu = Core::default().with_settings_file(settings_path.clone()).menu();
+    let menu_handle = handle.clone();
     let opener = handle.clone();
-    let tray = tray::create(move || {
-        let handle = opener.clone();
-        opener.update(move |state: &mut State, tx| tray_popup::open(state, tx, &handle));
-    })?;
+    let tray = tray::create(
+        &menu,
+        move || {
+            let handle = opener.clone();
+            opener.update(move |state: &mut State, tx| tray_popup::open(state, tx, &handle));
+        },
+        move |action| {
+            menu_handle.update(move |state: &mut State, tx| state.menu_action(action, tx));
+        },
+    )?;
     // Bridge events reach the UI-owned core in order through Rune's update queue.
     let core = glaze_hud::start(bridge::url_from_env(), move |event| {
         handle.update(move |state: &mut State, tx| state.apply(event, tx));
-    })?;
-    app.init(move || State::new(core, Some(tray))).run();
+    })?
+    .with_settings_file(settings_path);
+    app.init(move || {
+        let mut state = State::new(core, Some(tray));
+        state.board = Some(board);
+        state
+    })
+    .run();
     Ok(())
 }
