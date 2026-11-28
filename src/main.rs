@@ -30,6 +30,7 @@ fn main() -> anyhow::Result<()> {
     app.init(move || {
         let mut state = State::new(core, Some(tray));
         state.board = Some(board);
+        state.huds = glaze_hud::hud::Huds::native();
         state
     })
     .run();

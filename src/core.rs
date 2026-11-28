@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::bridge::BridgeEvent;
 use crate::rules::RulesFile;
 use crate::settings::{HudPosition, Settings};
-use crate::snapshot::Snapshot;
+use crate::snapshot::{Monitor, Snapshot};
 use crate::tray::MenuAction;
 
 /// What the tray icon shows.
@@ -42,6 +42,13 @@ pub enum Effect {
     Quit,
     /// Open the board window.
     OpenBoard,
+    /// Show `monitor`'s HUD at `position`, restarting its timer.
+    Hud {
+        /// The monitor whose HUD shows, with its workspaces as they are now.
+        monitor: Monitor,
+        /// Where the HUD sits on it.
+        position: HudPosition,
+    },
 }
 
 /// The app core's state.
@@ -137,14 +144,17 @@ impl Core {
         let focused = |s: &Snapshot| s.focused_workspace().map(|w| w.label().to_string());
         let label = focused(&snapshot);
         let changed = label != self.snapshot.as_ref().and_then(focused);
+        let mut effects = Vec::new();
+        if let Some(label) = label.filter(|_| changed) {
+            effects.push(Effect::Tray(TrayView { tooltip: format!("Workspace {label}"), label }));
+        }
+        let switched = self.snapshot.as_ref().and_then(|previous| snapshot.switched_monitor(previous));
+        if let Some(monitor) = switched.filter(|m| self.settings.hud_enabled && !m.is_covered()) {
+            effects.push(Effect::Hud { monitor: monitor.clone(), position: self.settings.hud_position });
+        }
         self.snapshot = Some(snapshot);
         self.updated_at = Some(now);
-        match label {
-            Some(label) if changed => {
-                vec![Effect::Tray(TrayView { tooltip: format!("Workspace {label}"), label })]
-            }
-            _ => vec![],
-        }
+        effects
     }
 
     /// Select the rules file using GlazeWM's latest reported path or the startup environment.
@@ -187,9 +197,46 @@ mod tests {
         let t = Duration::from_secs;
         assert_eq!(core.apply(snap("1"), t(1)), [tray("1")]);
         assert_eq!(core.apply(snap("1"), t(2)), []);
-        assert_eq!(core.apply(snap("2"), t(3)), [tray("2")]);
+        assert_eq!(core.apply(snap("2"), t(3)).first(), Some(&tray("2")));
         assert_eq!(core.updated_at(), Some(t(3)));
         assert_eq!(core.snapshot().and_then(|s| s.focused_workspace()).map(|w| w.label()), Some("2"));
+    }
+
+    /// The monitor `m` with workspaces 1 and 2, `focused` holding focus.
+    fn monitor_of(focused: &str) -> Monitor {
+        match snap(focused) {
+            BridgeEvent::Snapshot(s) => s.monitors[0].clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_switch_shows_its_monitors_hud_unless_the_hud_is_off() {
+        let mut core = Core::default();
+        let t = Duration::from_secs;
+        assert_eq!(core.apply(snap("1"), t(1)), [tray("1")], "connecting is no switch");
+        let hud = Effect::Hud { monitor: monitor_of("2"), position: HudPosition::Bottom };
+        assert_eq!(core.apply(snap("2"), t(2)), [tray("2"), hud]);
+        assert_eq!(core.apply(snap("2"), t(3)), []);
+        core.menu_action(MenuAction::ShowHud);
+        assert_eq!(core.apply(snap("1"), t(4)), [tray("1")]);
+        core.menu_action(MenuAction::ShowHud);
+        core.menu_action(MenuAction::HudAtTop);
+        let hud = Effect::Hud { monitor: monitor_of("2"), position: HudPosition::Top };
+        assert_eq!(core.apply(snap("2"), t(5)), [tray("2"), hud]);
+    }
+
+    #[test]
+    fn no_hud_while_the_focused_window_covers_its_monitor() {
+        let mut game = crate::fake_glazewm::window(9, "game", "Game", true);
+        for (key, value) in [("x", 0), ("y", 0), ("width", 1), ("height", 1)] {
+            game[key] = json!(value);
+        }
+        let ws = vec![workspace("1", false, false, vec![]), workspace("2", true, true, vec![game])];
+        let fullscreen = Snapshot::from_monitors(&json!([monitor("m", "D", (0, 0, 1, 1), true, ws)]), false);
+        let mut core = Core::default();
+        core.apply(snap("1"), Duration::ZERO);
+        assert_eq!(core.apply(BridgeEvent::Snapshot(fullscreen), Duration::ZERO), [tray("2")]);
     }
 
     #[test]

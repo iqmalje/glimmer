@@ -81,6 +81,27 @@ impl Snapshot {
     pub fn focused_workspace(&self) -> Option<&Workspace> {
         self.monitors.iter().flat_map(|m| &m.workspaces).find(|w| w.has_focus)
     }
+
+    /// The monitor of the focused workspace when it differs by name from `previous`'s: a
+    /// workspace switch.
+    pub fn switched_monitor(&self, previous: &Snapshot) -> Option<&Monitor> {
+        let name = self.focused_workspace()?.name.as_str();
+        if previous.focused_workspace().is_some_and(|w| w.name == name) {
+            return None;
+        }
+        self.monitors.iter().find(|m| m.workspaces.iter().any(|w| w.has_focus))
+    }
+}
+
+impl Monitor {
+    /// Whether a focused window on this monitor covers all of it (fullscreen games, video).
+    pub fn is_covered(&self) -> bool {
+        let (x, y, w, h) = self.rect;
+        self.workspaces.iter().flat_map(|ws| &ws.windows).any(|win| {
+            let (wx, wy, ww, wh) = win.rect;
+            win.has_focus && wx <= x && wy <= y && wx + ww >= x + w && wy + wh >= y + h
+        })
+    }
 }
 
 impl Workspace {
@@ -177,6 +198,45 @@ mod tests {
         assert_eq!(procs, ["chrome", "code"]);
         assert_eq!(focused.windows[1].handle, 2);
         assert_eq!(focused.windows[1].rect, (1920, 0, 1280, 1440));
+    }
+
+    /// Two monitors: `m1` with workspaces 1 and 2, `m2` with 3, `focused` holding focus.
+    fn two_monitors(focused: &str) -> Snapshot {
+        let ws = |n: &str| workspace(n, n == focused, n == focused || n == "3", vec![]);
+        Snapshot::from_monitors(
+            &json!([
+                monitor("m1", "D1", (0, 0, 1920, 1080), focused != "3", vec![ws("1"), ws("2")]),
+                monitor("m2", "D2", (1920, 0, 1920, 1080), focused == "3", vec![ws("3")]),
+            ]),
+            false,
+        )
+    }
+
+    #[test]
+    fn a_switch_names_the_monitor_of_the_newly_focused_workspace() {
+        assert_eq!(two_monitors("2").switched_monitor(&two_monitors("1")).map(|m| m.id.as_str()), Some("m1"));
+        assert_eq!(two_monitors("3").switched_monitor(&two_monitors("1")).map(|m| m.id.as_str()), Some("m2"));
+        assert_eq!(two_monitors("1").switched_monitor(&two_monitors("1")), None);
+        assert_eq!(two_monitors("1").switched_monitor(&Snapshot::default()).map(|m| m.id.as_str()), Some("m1"));
+    }
+
+    #[test]
+    fn a_monitor_is_covered_only_by_a_focused_window_spanning_it() {
+        let win = |focus: bool, rect: (i64, i64, i64, i64)| {
+            let mut w = window(1, "game", "Game", focus);
+            for (key, value) in [("x", rect.0), ("y", rect.1), ("width", rect.2), ("height", rect.3)] {
+                w[key] = json!(value);
+            }
+            w
+        };
+        let covered = |w| {
+            let m = monitor("m", "D", (1920, 0, 2560, 1440), true, vec![workspace("1", true, true, vec![w])]);
+            Snapshot::from_monitors(&json!([m]), false).monitors[0].is_covered()
+        };
+        assert!(covered(win(true, (1920, 0, 2560, 1440))));
+        assert!(covered(win(true, (1910, -10, 2580, 1460))));
+        assert!(!covered(win(false, (1920, 0, 2560, 1440))));
+        assert!(!covered(win(true, (1920, 0, 2560, 1400))));
     }
 
     #[test]

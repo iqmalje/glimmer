@@ -6,6 +6,7 @@
 pub mod bridge;
 pub mod core;
 pub mod fake_glazewm;
+pub mod hud;
 pub mod icons;
 pub mod rules;
 pub mod settings;
@@ -28,6 +29,8 @@ pub struct State {
     pub tray: Option<Tray>,
     /// Opens the board window; absent in headless tests.
     pub board: Option<WindowHandle>,
+    /// Every monitor's HUD; headless unless the app sets `Huds::native`.
+    pub huds: hud::Huds,
     /// The clock `Core::apply` reads, started with the app.
     clock: Instant,
 }
@@ -35,7 +38,7 @@ pub struct State {
 impl State {
     /// State around `core`, showing effects on `tray`.
     pub fn new(core: Core, tray: Option<Tray>) -> Self {
-        Self { core, tray, board: None, clock: Instant::now() }
+        Self { core, tray, board: None, huds: hud::Huds::default(), clock: Instant::now() }
     }
 
     /// Applies one bridge event to the core on the UI thread and carries out its effects.
@@ -50,14 +53,20 @@ impl State {
         self.run(effects, tx);
     }
 
-    /// Carries out `effects`, then brings the tray menu's checkmarks up to date.
+    /// Carries out `effects`, matches the HUD overlays to the monitors, then brings the tray
+    /// menu's checkmarks up to date.
     fn run(&mut self, effects: Vec<Effect>, tx: &mut Tx) {
         for effect in effects {
             match effect {
                 Effect::Tray(view) => self.tray.iter().for_each(|t| tray::show(t, &view)),
                 Effect::Quit => tx.quit(),
                 Effect::OpenBoard => self.board.iter().for_each(|b| b.open()),
+                Effect::Hud { monitor, position } => self.huds.show(monitor, position),
             }
+        }
+        // GlazeWM's monitor events re-query the snapshot, so this follows monitor changes.
+        if let Some(snapshot) = self.core.snapshot() {
+            self.huds.sync(snapshot);
         }
         self.tray.iter().for_each(|t| tray::show_menu(t, &self.core.menu()));
     }
