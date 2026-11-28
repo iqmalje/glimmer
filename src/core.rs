@@ -1,8 +1,10 @@
-//! The app core: turns the bridge's events into effects for the UI. Plain Rust, no Rune or Win32.
+//! The app core: turns the bridge's events into effects for the UI, and sends the UI's actions to
+//! GlazeWM. Plain Rust, no Rune or Win32. The UI thread owns it; views read its state.
 //!
 //! Time is injected: every input carries `now`, the caller's clock reading, so tests can drive it.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use crate::bridge::BridgeEvent;
@@ -33,15 +35,37 @@ pub struct Core {
     snapshot: Option<Snapshot>,
     updated_at: Option<Duration>,
     loaded_config_path: Option<PathBuf>,
+    /// The bridge's command channel; `None` for a core with no bridge.
+    commands: Option<Sender<String>>,
 }
 
 impl Core {
+    /// A core that sends commands on the bridge's command channel.
+    pub fn new(commands: Sender<String>) -> Self {
+        Self { commands: Some(commands), ..Self::default() }
+    }
+
+    /// Sends a GlazeWM command (without the `command ` prefix, e.g. `wm-toggle-pause`). Its reply
+    /// comes back through `apply` as `BridgeEvent::CommandReply`.
+    pub fn send_command(&self, command: &str) {
+        if self.commands.as_ref().is_none_or(|c| c.send(command.to_string()).is_err()) {
+            tracing::warn!("no bridge to send {command:?} to");
+        }
+    }
+
     /// Applies one bridge event at time `now` and returns the effects it causes.
     pub fn apply(&mut self, event: BridgeEvent, now: Duration) -> Vec<Effect> {
         let snapshot = match event {
             BridgeEvent::Exiting => return vec![Effect::Quit],
             BridgeEvent::UserConfigChanged(path) => {
                 self.loaded_config_path = Some(path);
+                return vec![];
+            }
+            BridgeEvent::CommandReply { command, result } => {
+                // shortcut: failures are only logged; the board will act on its reload's reply.
+                if let Err(e) = result {
+                    tracing::warn!("GlazeWM rejected {command:?}: {e}");
+                }
                 return vec![];
             }
             BridgeEvent::Snapshot(s) => s,

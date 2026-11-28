@@ -1,6 +1,6 @@
 //! glaze-hud entry point: sets up logging, keeps one instance, and runs the app from the library.
 
-use glaze_hud::{Effect, bridge, tray};
+use glaze_hud::{State, bridge, tray};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -13,10 +13,10 @@ fn main() -> anyhow::Result<()> {
     let app = rune::App::new(glaze_hud::app_spec()).windowless();
     let handle = app.handle();
     let tray = tray::create()?;
-    glaze_hud::start(bridge::url_from_env(), move |effect| match effect {
-        Effect::Tray(view) => tray::show(&tray, &view),
-        Effect::Quit => handle.quit(),
+    // Bridge events reach the UI-owned core in order through Rune's update queue.
+    let core = glaze_hud::start(bridge::url_from_env(), move |event| {
+        handle.update(move |state: &mut State, tx| state.apply(event, tx));
     })?;
-    app.run();
+    app.init(move || State::new(core, Some(tray))).run();
     Ok(())
 }

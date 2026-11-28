@@ -278,7 +278,7 @@ fn follows_config_path_from_the_bridge() -> Result<()> {
     )?;
     let fake = FakeGlazeWm::start();
     let (tx, rx) = mpsc::channel();
-    let handle = bridge::spawn(fake.url(), move |event| {
+    let (_commands, handle) = bridge::spawn(fake.url(), move |event| {
         let _ = tx.send(event);
     })?;
     let timeout = Duration::from_secs(5);

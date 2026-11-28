@@ -11,17 +11,47 @@ pub mod rules;
 pub mod snapshot;
 pub mod tray;
 
-use std::thread::JoinHandle;
 use std::time::Instant;
 
+pub use crate::bridge::BridgeEvent;
 pub use crate::core::{Core, Effect, TrayView};
 
 use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, col, text};
+use rune::{AppSpec, Cx, El, Tray, Tx, col, text};
 
-/// Placeholder state until the app core lands.
-#[derive(Default)]
-pub struct State;
+/// The app's UI-thread state: the core that views read and send actions through.
+pub struct State {
+    /// The app core.
+    pub core: Core,
+    /// The tray icon, absent in headless tests.
+    pub tray: Option<Tray>,
+    /// The clock `Core::apply` reads, started with the app.
+    clock: Instant,
+}
+
+impl State {
+    /// State around `core`, showing effects on `tray`.
+    pub fn new(core: Core, tray: Option<Tray>) -> Self {
+        Self { core, tray, clock: Instant::now() }
+    }
+
+    /// Applies one bridge event to the core on the UI thread and carries out its effects.
+    pub fn apply(&mut self, event: BridgeEvent, tx: &mut Tx) {
+        for effect in self.core.apply(event, self.clock.elapsed()) {
+            match effect {
+                Effect::Tray(view) => self.tray.iter().for_each(|t| tray::show(t, &view)),
+                Effect::Quit => tx.quit(),
+            }
+        }
+    }
+}
+
+impl Default for State {
+    /// State with a bridgeless core and no tray.
+    fn default() -> Self {
+        Self::new(Core::default(), None)
+    }
+}
 
 /// Placeholder view proving Rune builds and renders on this machine.
 pub fn view(_: &State, _: &mut Cx<State>) -> El {
@@ -39,12 +69,12 @@ pub fn app_spec() -> AppSpec<State> {
     AppSpec::new("glaze-hud", (320.0, 200.0), State::default, view)
 }
 
-/// Connects to GlazeWM at `url` and runs the core on the bridge thread, handing every `Effect` to
-/// `on_effect` in order. The returned thread ends once GlazeWM exits.
-pub fn start(url: String, mut on_effect: impl FnMut(Effect) + Send + 'static) -> anyhow::Result<JoinHandle<()>> {
-    let mut core = Core::default();
-    let clock = Instant::now();
-    bridge::spawn(url, move |event| core.apply(event, clock.elapsed()).into_iter().for_each(&mut on_effect))
+/// Connects to GlazeWM at `url` and returns the core for the UI thread to own. `deliver` gets every
+/// bridge event in order, on the bridge thread, to pass to the UI thread's `Core::apply`. The
+/// bridge drops `deliver` once GlazeWM exits.
+pub fn start(url: String, deliver: impl FnMut(BridgeEvent) + Send + 'static) -> anyhow::Result<Core> {
+    let (commands, _thread) = bridge::spawn(url, deliver)?;
+    Ok(Core::new(commands))
 }
 
 #[cfg(test)]
@@ -55,7 +85,7 @@ mod tests {
     #[test]
     fn placeholder_view_renders_headless() {
         let env = Env { system_dark: true, scale: 1.0 };
-        let mut rt = Runtime::new(State, view, (320.0, 200.0), env);
+        let mut rt = Runtime::new(State::default(), view, (320.0, 200.0), env);
         rt.frame(0.0);
         let title = rt
             .elements()

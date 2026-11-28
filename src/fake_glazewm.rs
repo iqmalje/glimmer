@@ -2,7 +2,8 @@
 //!
 //! Every slice and acceptance test points the bridge at this instead of real GlazeWM. It listens on
 //! a free local port, answers queries from a scripted snapshot, acknowledges subscriptions, pushes
-//! events, replies to commands as scripted, and records every text frame it receives.
+//! events, replies to commands as scripted, and records every text frame it receives. Like GlazeWM,
+//! `command wm-toggle-pause` flips the paused state and emits `pause_changed` before replying.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -32,10 +33,10 @@ pub fn split(id: &str, children: Vec<Value>) -> Value {
     json!({"type": "split", "id": id, "children": children})
 }
 
-/// Builds a window container in GlazeWM v3's JSON shape.
+/// Builds a window container in GlazeWM v3's JSON shape, at `(0, 0)` with zero size.
 pub fn window(handle: u64, process: &str, title: &str, focus: bool) -> Value {
     json!({"type": "window", "id": format!("win-{handle}"), "handle": handle, "processName": process,
-        "title": title, "hasFocus": focus, "children": []})
+        "title": title, "hasFocus": focus, "x": 0, "y": 0, "width": 0, "height": 0, "children": []})
 }
 
 /// State shared between the fake's handle and its server threads.
@@ -45,6 +46,9 @@ struct Shared {
     paused: bool,
     /// Scripted command replies by command text; `Err` carries the error message.
     replies: HashMap<String, Result<(), String>>,
+    /// Scripted behaviour by full request text: events to push before replying, and whether to
+    /// then drop the connection instead of replying.
+    scripts: HashMap<String, (Vec<Value>, bool)>,
     frames: Vec<String>,
     /// One entry per live connection: its outgoing queue and subscribed event names.
     conns: Vec<(usize, Sender<String>, Option<Vec<String>>)>,
@@ -122,17 +126,15 @@ impl FakeGlazeWm {
         self.shared.lock().unwrap().replies.insert(command.to_string(), reply);
     }
 
+    /// Scripts `request` (the full frame, e.g. `query monitors`): push `events` before handling
+    /// it, then reply as usual or, with `hang_up`, drop the connection without replying.
+    pub fn script_request(&self, request: &str, events: Vec<Value>, hang_up: bool) {
+        self.shared.lock().unwrap().scripts.insert(request.to_string(), (events, hang_up));
+    }
+
     /// Pushes an event (a JSON object with an `eventType`) to every connection subscribed to it.
     pub fn push_event(&self, event: Value) {
-        let name = event["eventType"].as_str().unwrap_or_default().to_string();
-        let shared = self.shared.lock().unwrap();
-        for (_, tx, subs) in &shared.conns {
-            if subs.as_ref().is_some_and(|s| s.contains(&name)) {
-                let frame = json!({"messageType": "event_subscription", "subscriptionId": SUB_ID,
-                    "data": event, "error": null, "success": true});
-                let _ = tx.send(frame.to_string());
-            }
-        }
+        push(&self.shared.lock().unwrap(), event);
     }
 
     /// Every text frame received so far, in order, across all connections.
@@ -161,6 +163,18 @@ impl Drop for FakeGlazeWm {
 /// The subscription id every `sub` acknowledgement and event carries.
 const SUB_ID: &str = "00000000-0000-0000-0000-000000000001";
 
+/// Pushes `event` to every connection in `shared` subscribed to it.
+fn push(shared: &Shared, event: Value) {
+    let name = event["eventType"].as_str().unwrap_or_default().to_string();
+    for (_, tx, subs) in &shared.conns {
+        if subs.as_ref().is_some_and(|s| s.contains(&name)) {
+            let frame = json!({"messageType": "event_subscription", "subscriptionId": SUB_ID,
+                "data": event, "error": null, "success": true});
+            let _ = tx.send(frame.to_string());
+        }
+    }
+}
+
 /// Serves one client connection until it closes or the run stops.
 fn serve(stream: TcpStream, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
     let Ok(mut ws) = tungstenite::accept(stream) else { return };
@@ -169,22 +183,27 @@ fn serve(stream: TcpStream, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     let (tx, rx): (Sender<String>, Receiver<String>) = channel();
     shared.lock().unwrap().conns.push((id, tx, None));
+    // Sends every queued event. `stop()` clears `conns`, which drops the sender; a disconnected
+    // queue ends this client.
+    let flush = |ws: &mut WebSocket<TcpStream>| loop {
+        match rx.try_recv() {
+            Ok(frame) => send(ws, frame)?,
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Disconnected) => return Err(()),
+        }
+    };
     while !stop.load(Ordering::SeqCst) {
-        // `stop()` clears `conns`, which drops the sender; a disconnected queue ends this client.
-        loop {
-            match rx.try_recv() {
-                Ok(frame) => {
-                    if send(&mut ws, frame).is_err() {
-                        return;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
+        if flush(&mut ws).is_err() {
+            return;
         }
         match ws.read() {
             Ok(Message::Text(text)) => {
+                // Events the request caused go out before its reply, as GlazeWM sends them.
                 let reply = handle(&text, id, &shared);
+                if flush(&mut ws).is_err() {
+                    return;
+                }
+                let Some(reply) = reply else { return };
                 if send(&mut ws, reply).is_err() {
                     return;
                 }
@@ -217,10 +236,17 @@ fn send(ws: &mut WebSocket<TcpStream>, frame: String) -> Result<(), ()> {
     }
 }
 
-/// Records a request frame and builds its `client_response`.
-fn handle(request: &str, id: usize, shared: &Mutex<Shared>) -> String {
+/// Records a request frame, pushes the events it causes and builds its `client_response`, or
+/// returns `None` when scripted to hang up.
+fn handle(request: &str, id: usize, shared: &Mutex<Shared>) -> Option<String> {
     let mut s = shared.lock().unwrap();
     s.frames.push(request.to_string());
+    if let Some((events, hang_up)) = s.scripts.get(request).cloned() {
+        events.into_iter().for_each(|e| push(&s, e));
+        if hang_up {
+            return None;
+        }
+    }
     let words: Vec<&str> = request.split_whitespace().collect();
     let (data, error) = match words.as_slice() {
         ["query", "monitors"] => (json!({"monitors": s.monitors}), None),
@@ -232,7 +258,7 @@ fn handle(request: &str, id: usize, shared: &Mutex<Shared>) -> String {
                 .collect();
             (json!({"workspaces": workspaces}), None)
         }
-        ["query", "paused"] => (json!({"paused": s.paused}), None),
+        ["query", "paused"] => (json!(s.paused), None),
         ["sub", "-e", events @ ..] => {
             let names = events.iter().map(|e| e.to_string()).collect();
             if let Some(c) = s.conns.iter_mut().find(|c| c.0 == id) {
@@ -240,15 +266,22 @@ fn handle(request: &str, id: usize, shared: &Mutex<Shared>) -> String {
             }
             (json!({"subscriptionId": SUB_ID}), None)
         }
+        ["command", "wm-toggle-pause"] => {
+            s.paused = !s.paused;
+            push(&s, json!({"eventType": "pause_changed", "isPaused": s.paused}));
+            (json!({"subjectContainerId": null}), None)
+        }
         ["command", rest @ ..] => match s.replies.get(&rest.join(" ")) {
             Some(Err(e)) => (Value::Null, Some(e.clone())),
             _ => (json!({"subjectContainerId": null}), None),
         },
         _ => (Value::Null, Some(format!("Unrecognized request: {request}"))),
     };
-    json!({"messageType": "client_response", "clientMessage": request, "success": error.is_none(),
-        "data": data, "error": error})
-    .to_string()
+    Some(
+        json!({"messageType": "client_response", "clientMessage": request, "success": error.is_none(),
+            "data": data, "error": error})
+        .to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -304,7 +337,7 @@ mod tests {
         let reply = ask(&mut ws, "query workspaces");
         assert_eq!(reply["data"]["workspaces"][0]["name"], "1");
         fake.set_paused(true);
-        assert_eq!(ask(&mut ws, "query paused")["data"]["paused"], true);
+        assert_eq!(ask(&mut ws, "query paused")["data"], true);
     }
 
     #[test]
@@ -314,7 +347,7 @@ mod tests {
         let ack = ask(&mut ws, "sub -e workspace_activated focus_changed");
         assert_eq!(ack["success"], true);
         assert!(ack["data"]["subscriptionId"].is_string());
-        fake.push_event(json!({"eventType": "pause_changed", "pausedState": true}));
+        fake.push_event(json!({"eventType": "pause_changed", "isPaused": true}));
         fake.push_event(json!({"eventType": "focus_changed"}));
         let ev = read(&mut ws);
         assert_eq!(ev["messageType"], "event_subscription");

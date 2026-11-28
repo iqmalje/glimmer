@@ -50,6 +50,8 @@ pub struct Window {
     pub process_name: String,
     /// The window title.
     pub title: String,
+    /// Physical rectangle as `(x, y, width, height)`.
+    pub rect: (i64, i64, i64, i64),
     /// Whether this window holds focus.
     pub has_focus: bool,
 }
@@ -63,7 +65,7 @@ impl Snapshot {
             .map(|m| Monitor {
                 id: string(&m["id"]),
                 device_name: string(&m["deviceName"]),
-                rect: (int(&m["x"]), int(&m["y"]), int(&m["width"]), int(&m["height"])),
+                rect: rect(m),
                 has_focus: m["hasFocus"].as_bool().unwrap_or(false),
                 workspaces: children(&m["children"])
                     .iter()
@@ -109,6 +111,7 @@ fn collect_windows(nodes: &Value, out: &mut Vec<Window>) {
                 handle: node["handle"].as_u64().unwrap_or(0),
                 process_name: string(&node["processName"]),
                 title: string(&node["title"]),
+                rect: rect(node),
                 has_focus: node["hasFocus"].as_bool().unwrap_or(false),
             }),
             Some("split") => collect_windows(&node["children"], out),
@@ -127,6 +130,11 @@ fn string(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
 
+/// The container's `(x, y, width, height)`, missing values as 0.
+fn rect(c: &Value) -> (i64, i64, i64, i64) {
+    (int(&c["x"]), int(&c["y"]), int(&c["width"]), int(&c["height"]))
+}
+
 /// The integer in `v`, or 0.
 fn int(v: &Value) -> i64 {
     v.as_i64().unwrap_or(0)
@@ -140,6 +148,10 @@ mod tests {
 
     #[test]
     fn parses_monitors_workspaces_and_nested_windows() {
+        let mut nested = window(2, "code", "Ed", true);
+        for (key, value) in [("x", 1920), ("y", 0), ("width", 1280), ("height", 1440)] {
+            nested[key] = json!(value);
+        }
         let monitors = json!([
             monitor("m1", "DISPLAY1", (0, 0, 1920, 1080), false, vec![workspace("1", false, true, vec![])]),
             monitor(
@@ -151,7 +163,7 @@ mod tests {
                     "2",
                     true,
                     true,
-                    vec![window(1, "chrome", "Tab", false), split("s", vec![window(2, "code", "Ed", true)])],
+                    vec![window(1, "chrome", "Tab", false), split("s", vec![nested])],
                 )],
             ),
         ]);
@@ -164,6 +176,7 @@ mod tests {
         let procs: Vec<_> = focused.windows.iter().map(|w| w.process_name.as_str()).collect();
         assert_eq!(procs, ["chrome", "code"]);
         assert_eq!(focused.windows[1].handle, 2);
+        assert_eq!(focused.windows[1].rect, (1920, 0, 1280, 1440));
     }
 
     #[test]
