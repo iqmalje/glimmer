@@ -151,3 +151,29 @@ fn quits_on_application_exiting() {
     assert!(ui.until(|ui| ui.effects.contains(&Effect::Quit)));
     assert!(ui.until(|ui| ui.stopped), "the bridge stops");
 }
+
+#[test]
+fn pause_tiling_sends_the_toggle_and_the_check_follows_pause_changed() {
+    use glaze_hud::tray::MenuAction;
+    let fake = FakeGlazeWm::start();
+    fake.set_monitors(one_monitor("1"));
+    let mut ui = Ui::start(&fake);
+    assert!(ui.snapshot(|_| true));
+    assert!(!ui.core.menu().pause_tiling_checked);
+    ui.core.menu_action(MenuAction::PauseTiling);
+    assert!(fake.wait_for_frame("command wm-toggle-pause"));
+    assert!(ui.until(|ui| ui.core.menu().pause_tiling_checked));
+    ui.core.menu_action(MenuAction::PauseTiling);
+    assert!(ui.until(|ui| !ui.core.menu().pause_tiling_checked));
+}
+
+#[test]
+fn reload_sends_wm_reload_config() {
+    use glaze_hud::tray::MenuAction;
+    let fake = FakeGlazeWm::start();
+    fake.set_monitors(one_monitor("1"));
+    let mut ui = Ui::start(&fake);
+    assert!(ui.snapshot(|_| true));
+    ui.core.menu_action(MenuAction::ReloadConfig);
+    assert!(fake.wait_for_frame("command wm-reload-config"));
+}

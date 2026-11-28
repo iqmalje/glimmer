@@ -8,16 +8,17 @@ pub mod core;
 pub mod fake_glazewm;
 pub mod icons;
 pub mod rules;
+pub mod settings;
 pub mod snapshot;
 pub mod tray;
 
 use std::time::Instant;
 
 pub use crate::bridge::BridgeEvent;
-pub use crate::core::{Core, Effect, TrayView};
+pub use crate::core::{Core, Effect, MenuState, TrayView};
 
 use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, Tray, Tx, col, text};
+use rune::{AppSpec, Cx, El, Tray, Tx, WindowHandle, col, text};
 
 /// The app's UI-thread state: the core that views read and send actions through.
 pub struct State {
@@ -25,6 +26,8 @@ pub struct State {
     pub core: Core,
     /// The tray icon, absent in headless tests.
     pub tray: Option<Tray>,
+    /// Opens the board window; absent in headless tests.
+    pub board: Option<WindowHandle>,
     /// The clock `Core::apply` reads, started with the app.
     clock: Instant,
 }
@@ -32,17 +35,31 @@ pub struct State {
 impl State {
     /// State around `core`, showing effects on `tray`.
     pub fn new(core: Core, tray: Option<Tray>) -> Self {
-        Self { core, tray, clock: Instant::now() }
+        Self { core, tray, board: None, clock: Instant::now() }
     }
 
     /// Applies one bridge event to the core on the UI thread and carries out its effects.
     pub fn apply(&mut self, event: BridgeEvent, tx: &mut Tx) {
-        for effect in self.core.apply(event, self.clock.elapsed()) {
+        let effects = self.core.apply(event, self.clock.elapsed());
+        self.run(effects, tx);
+    }
+
+    /// Carries out the tray menu item `action` on the core.
+    pub fn menu_action(&mut self, action: tray::MenuAction, tx: &mut Tx) {
+        let effects = self.core.menu_action(action);
+        self.run(effects, tx);
+    }
+
+    /// Carries out `effects`, then brings the tray menu's checkmarks up to date.
+    fn run(&mut self, effects: Vec<Effect>, tx: &mut Tx) {
+        for effect in effects {
             match effect {
                 Effect::Tray(view) => self.tray.iter().for_each(|t| tray::show(t, &view)),
                 Effect::Quit => tx.quit(),
+                Effect::OpenBoard => self.board.iter().for_each(|b| b.open()),
             }
         }
+        self.tray.iter().for_each(|t| tray::show_menu(t, &self.core.menu()));
     }
 }
 
@@ -62,6 +79,12 @@ pub fn view(_: &State, _: &mut Cx<State>) -> El {
         .center()
         .fill(t.bg)
         .child(text("glaze-hud").key("title").font(type_::TITLE).color(t.text))
+}
+
+/// The board window's placeholder view, until the board lands.
+pub fn board_view(_: &State, _: &mut Cx<State>) -> El {
+    let t = tok::theme(true);
+    col().w_full().h_full().center().fill(t.bg).child(text("Default apps").key("board-title").font(type_::TITLE).color(t.text))
 }
 
 /// Builds the app's window spec.
