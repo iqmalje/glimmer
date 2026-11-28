@@ -1,17 +1,21 @@
 //! The tray icon adapter: a rounded tile with the focused workspace's name, and its tooltip.
 
 use anyhow::{Result, anyhow};
-use rune::{Tray, TrayIcon, TraySpec};
+use rune::{Tray, TrayEvent, TrayIcon, TraySpec};
 
 use crate::core::TrayView;
 
 /// The tray tile's width and height in pixels.
 pub const TILE: u32 = 32;
 
-/// Creates the tray icon, showing a placeholder until the first snapshot arrives.
-pub fn create() -> Result<Tray> {
+/// Creates the tray icon, calling `on_click` on a left click, showing a placeholder until the first snapshot arrives.
+pub fn create(on_click: impl Fn() + Send + Sync + 'static) -> Result<Tray> {
     let icon = TrayIcon::rgba(TILE, TILE, tile("-"));
-    Tray::new(TraySpec::new("dev.glaze-hud", "glaze-hud", icon).tooltip("glaze-hud: connecting to GlazeWM"), |_| {})
+    Tray::new(TraySpec::new("dev.glaze-hud", "glaze-hud", icon).tooltip("glaze-hud: connecting to GlazeWM"), move |event| {
+        if matches!(event, TrayEvent::Activate { .. }) {
+            on_click();
+        }
+    })
         .map_err(|e| anyhow!("create tray icon: {e}"))
 }
 

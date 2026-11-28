@@ -151,3 +151,76 @@ fn quits_on_application_exiting() {
     assert!(ui.until(|ui| ui.effects.contains(&Effect::Quit)));
     assert!(ui.until(|ui| ui.stopped), "the bridge stops");
 }
+
+/// A headless popup over a UI-owned `State` fed by the fake GlazeWM.
+mod popup {
+    use super::*;
+    use glaze_hud::{State, tray_popup};
+    use rune::{Env, Key, KeyEvent, Runtime};
+
+    fn open_popup(fake: &FakeGlazeWm) -> Runtime<State> {
+        let mut ui = Ui::start(fake);
+        assert!(ui.snapshot(|s| !s.monitors.is_empty()));
+        let mut state = State::new(ui.core, None);
+        state.popup_open = true;
+        let mut rt = Runtime::new(state, tray_popup::view, tray_popup::SIZE, Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        rt
+    }
+
+    fn keys(rt: &Runtime<State>) -> Vec<String> {
+        rt.elements().into_iter().filter_map(|e| e.key).collect()
+    }
+
+    #[test]
+    fn lists_monitors_left_to_right_with_deduplicated_icons_and_focus_click_closes() {
+        let fake = FakeGlazeWm::start();
+        let ws = |name: &str, on: bool, wins| workspace(name, on, on, wins);
+        let w = |h, p| window(h, p, p, false);
+        fake.set_monitors(vec![
+            monitor("right", "D2", (1920, 0, 1920, 1080), false, vec![ws("3", true, vec![])]),
+            monitor(
+                "left",
+                "D1",
+                (0, 0, 1920, 1080),
+                true,
+                vec![ws("1", true, vec![w(1, "code"), w(2, "code"), w(3, "chrome")]), ws("2", false, vec![])],
+            ),
+        ]);
+        let mut rt = open_popup(&fake);
+        let k = keys(&rt);
+        let pos = |key: &str| k.iter().position(|x| x == key).unwrap_or_else(|| panic!("missing {key}: {k:?}"));
+        assert!(pos("monitor:left") < pos("monitor:right"));
+        assert!(pos("workspace:1") < pos("workspace:2") && pos("workspace:2") < pos("monitor:right") + 5);
+        assert_eq!(k.iter().filter(|x| x.starts_with("icon:1:")).count(), 2, "code appears once");
+
+        let (x, y) = rt.find("workspace:3").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.popup_open == false);
+        let sent = (0..100).any(|_| {
+            thread::sleep(Duration::from_millis(20));
+            fake.frames().contains(&"command focus --workspace 3".to_string())
+        });
+        assert!(sent);
+    }
+
+    #[test]
+    fn escape_and_losing_focus_close_it() {
+        let fake = FakeGlazeWm::start();
+        fake.set_monitors(one_monitor("1"));
+        let mut rt = open_popup(&fake);
+        rt.update(|_, tx| tx.focus("tray-popup", false));
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.popup_open);
+
+        let mut rt = open_popup(&fake);
+        rt.window_focus(false);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.popup_open);
+    }
+}

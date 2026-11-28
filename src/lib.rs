@@ -10,14 +10,15 @@ pub mod icons;
 pub mod rules;
 pub mod snapshot;
 pub mod tray;
+pub mod tray_popup;
 
+use std::cell::RefCell;
 use std::time::Instant;
 
 pub use crate::bridge::BridgeEvent;
 pub use crate::core::{Core, Effect, TrayView};
 
-use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, Tray, Tx, col, text};
+use rune::{AppSpec, Tray, Tx};
 
 /// The app's UI-thread state: the core that views read and send actions through.
 pub struct State {
@@ -25,6 +26,10 @@ pub struct State {
     pub core: Core,
     /// The tray icon, absent in headless tests.
     pub tray: Option<Tray>,
+    /// Whether the tray popup is showing.
+    pub popup_open: bool,
+    /// App icons for the popup, cached by process name.
+    pub icons: RefCell<icons::Icons>,
     /// The clock `Core::apply` reads, started with the app.
     clock: Instant,
 }
@@ -32,7 +37,7 @@ pub struct State {
 impl State {
     /// State around `core`, showing effects on `tray`.
     pub fn new(core: Core, tray: Option<Tray>) -> Self {
-        Self { core, tray, clock: Instant::now() }
+        Self { core, tray, popup_open: false, icons: RefCell::new(icons::Icons::new(32)), clock: Instant::now() }
     }
 
     /// Applies one bridge event to the core on the UI thread and carries out its effects.
@@ -53,20 +58,9 @@ impl Default for State {
     }
 }
 
-/// Placeholder view proving Rune builds and renders on this machine.
-pub fn view(_: &State, _: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
-    col()
-        .w_full()
-        .h_full()
-        .center()
-        .fill(t.bg)
-        .child(text("glaze-hud").key("title").font(type_::TITLE).color(t.text))
-}
-
 /// Builds the app's window spec.
 pub fn app_spec() -> AppSpec<State> {
-    AppSpec::new("glaze-hud", (320.0, 200.0), State::default, view)
+    AppSpec::new("glaze-hud", tray_popup::SIZE, State::default, tray_popup::view)
 }
 
 /// Connects to GlazeWM at `url` and returns the core for the UI thread to own. `deliver` gets every
@@ -75,23 +69,4 @@ pub fn app_spec() -> AppSpec<State> {
 pub fn start(url: String, deliver: impl FnMut(BridgeEvent) + Send + 'static) -> anyhow::Result<Core> {
     let (commands, _thread) = bridge::spawn(url, deliver)?;
     Ok(Core::new(commands))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
-
-    #[test]
-    fn placeholder_view_renders_headless() {
-        let env = Env { system_dark: true, scale: 1.0 };
-        let mut rt = Runtime::new(State::default(), view, (320.0, 200.0), env);
-        rt.frame(0.0);
-        let title = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("title"))
-            .and_then(|e| e.text);
-        assert_eq!(title.as_deref(), Some("glaze-hud"));
-    }
 }
