@@ -2,16 +2,18 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use glaze_hud::core::Session;
 use glaze_hud::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
+use glaze_hud::hud::{self, Hud};
 use glaze_hud::snapshot::Snapshot;
-use rune::Runtime;
+use glaze_hud::tray::MenuAction;
+use glaze_hud::{BridgeEvent, MenuState, State, board, tray_popup};
 use rune::runtime::ElementInfo;
+use rune::{AppSpec, Env, Runtime};
+use tempfile::TempDir;
 use serde_json::{Value, json};
 
 /// Waits for real IPC without advancing the HUD's virtual clock.
@@ -102,71 +104,53 @@ pub fn drag<S: 'static>(runtime: &mut Runtime<S>, app: &str, workspace: &str) {
     runtime.frame(1.0 / 60.0);
 }
 
-/// An isolated directory for settings, config and the board's backup.
-struct FixtureDir(PathBuf);
-
-impl FixtureDir {
-    /// Creates a directory owned by this scenario.
-    fn new() -> Self {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("glaze-hud-acceptance-{}-{id}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create fixture directory: {error}"),
-            }
-        }
-    }
-
-    /// Returns a path for a file owned by this scenario.
-    fn path(&self, file: &str) -> PathBuf {
-        self.0.join(file)
-    }
-}
-
-impl Drop for FixtureDir {
-    /// Removes the files created by the scenario.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A glaze-hud session with its own paths, fake GlazeWM and injected clock.
+/// glaze-hud's UI-thread `State` in a headless window, fed by the bridge to a scripted fake.
 pub struct App {
-    pub session: Session,
+    pub ui: Runtime<State>,
     pub fake: FakeGlazeWm,
-    clock: Arc<AtomicU64>,
+    events: Receiver<BridgeEvent>,
     config: PathBuf,
-    _dir: FixtureDir,
+    _dir: TempDir,
 }
 
 impl App {
-    /// Starts the real library against a scripted fake and waits for the initial snapshot.
+    /// Starts the real library with the tray popup (the app's main window) as its view.
     pub fn start(monitors: Vec<Value>, settings: &str, config: &str) -> Self {
-        let dir = FixtureDir::new();
-        let settings_path = dir.path("settings.toml");
-        let config_path = dir.path("config.yaml");
+        Self::launch(glaze_hud::app_spec(), tray_popup::SIZE, monitors, settings, config)
+    }
+
+    /// Starts the real library with the board as its view, opened as the tray menu opens it.
+    pub fn board(monitors: Vec<Value>, settings: &str, config: &str) -> Self {
+        let spec = AppSpec::new("glaze-hud board", board::SIZE, State::default, board::view);
+        let mut app = Self::launch(spec, board::SIZE, monitors, settings, config);
+        app.ui.update(|state, _| state.reset_board());
+        app.ui.frame(0.0);
+        app
+    }
+
+    /// Connects a core to a fake with isolated settings and config files and waits for the
+    /// initial snapshot.
+    fn launch(spec: AppSpec<State>, size: (f32, f32), monitors: Vec<Value>, settings: &str, config: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("settings.toml");
+        let config_path = dir.path().join("config.yaml");
         fs::write(&settings_path, settings).unwrap();
         fs::write(&config_path, config).unwrap();
 
         let fake = FakeGlazeWm::start();
         fake.set_monitors(monitors);
-        let clock = Arc::new(AtomicU64::new(0));
-        let session_clock = Arc::clone(&clock);
-        let session = Session::start(fake.url(), settings_path, config_path.clone(), move || {
-            Duration::from_millis(session_clock.load(Ordering::Relaxed))
-        })
-        .expect("start glaze-hud");
-        let app = Self {
-            session,
-            fake,
-            clock,
-            config: config_path,
-            _dir: dir,
-        };
+        let (sink, events) = mpsc::channel();
+        let core = glaze_hud::start(fake.url(), move |event| drop(sink.send(event)))
+            .expect("start glaze-hud")
+            .with_settings_file(settings_path);
+        let ui = rune::App::new(spec)
+            .init(move || State::new(core, None))
+            .headless_runtime(size, Env::default());
+        let mut app = Self { ui, fake, events, config: config_path.clone(), _dir: dir };
         app.wait_for_snapshot("initial snapshot", |_| true);
+        // GlazeWM reports the config it loaded in `user_config_changed`.
+        app.ui.update(|state, tx| state.apply(BridgeEvent::UserConfigChanged(config_path), tx));
+        app.ui.frame(0.0);
         app
     }
 
@@ -176,18 +160,41 @@ impl App {
         self.fake.push_event(json!({ "eventType": event }));
     }
 
+    /// Applies waiting bridge events and finished board saves, then draws a frame.
+    pub fn pump(&mut self) {
+        while let Ok(event) = self.events.recv_timeout(Duration::from_millis(5)) {
+            self.ui.update(|state, tx| state.apply(event, tx));
+        }
+        self.ui.update(|state, _| state.poll_board());
+        self.ui.frame(1.0 / 60.0);
+    }
+
     /// Waits for the app to apply a particular snapshot before inspecting the UI.
-    pub fn wait_for_snapshot(&self, description: &str, matches: impl Fn(&Snapshot) -> bool) {
+    pub fn wait_for_snapshot(&mut self, description: &str, matches: impl Fn(&Snapshot) -> bool) {
         assert!(
-            wait_until(|| self.session.snapshot().as_ref().is_some_and(&matches)),
+            wait_until(|| {
+                self.pump();
+                self.ui.state.core.snapshot().is_some_and(&matches)
+            }),
             "glaze-hud did not apply {description}"
         );
     }
 
-    /// Advances both injected clocks while checking the actual rendered HUD.
-    pub fn frame<S: 'static>(&self, runtime: &mut Runtime<S>, millis: u64) {
-        self.clock.fetch_add(millis, Ordering::Relaxed);
-        runtime.frame(Duration::from_millis(millis).as_secs_f64());
+    /// Picks a tray menu item.
+    pub fn menu_action(&mut self, action: MenuAction) {
+        self.ui.update(move |state, tx| state.menu_action(action, tx));
+    }
+
+    /// The tray menu's checkmarks.
+    pub fn menu(&self) -> MenuState {
+        self.ui.state.core.menu()
+    }
+
+    /// A headless HUD for monitor `id`, fed as the app feeds its overlay.
+    pub fn hud(&mut self, id: &str) -> Runtime<Hud> {
+        let mut hud = hud::app(self.ui.state.huds.feed(id), (0.0, 0.0)).headless_runtime((960.0, 180.0), Env::default());
+        hud.frame(0.0);
+        hud
     }
 
     /// Returns the isolated GlazeWM config file path.

@@ -1,21 +1,16 @@
 //! Scenarios 1–5 observe HUD capsules in Rune without opening native overlays.
 
-use glaze_hud::hud;
-use rune::Env;
-
 use crate::support::{App, focused_workspace_is, monitor_with_workspaces, one_monitor, visible};
 
 /// Activating workspace 2 shows the ordered capsule, moves its marker and hides it after 2 s.
 #[test]
 fn activating_workspace_two_shows_the_hud_then_it_hides() {
-    let app = App::start(
+    let mut app = App::start(
         one_monitor(3, 1, &[(1, 41, "chrome", true), (2, 42, "code", false)]),
         "",
         "",
     );
-    let mut hud =
-        rune::App::new(hud::app_spec(app.session.clone(), "A")).headless_runtime((960.0, 180.0), Env::default());
-    hud.frame(0.0);
+    let mut hud = app.hud("A");
     assert!(visible(&hud, "hud").is_none());
 
     app.publish(
@@ -24,7 +19,7 @@ fn activating_workspace_two_shows_the_hud_then_it_hides() {
     );
     app.wait_for_snapshot("workspace 2 activation", |s| focused_workspace_is(s, "2"));
     for _ in 0..20 {
-        app.frame(&mut hud, 10);
+        hud.frame(0.01);
     }
 
     assert!(visible(&hud, "hud").is_some());
@@ -37,7 +32,7 @@ fn activating_workspace_two_shows_the_hud_then_it_hides() {
     assert!(visible(&hud, "icon:2:code").is_some());
 
     for _ in 0..180 {
-        app.frame(&mut hud, 10);
+        hud.frame(0.01);
     }
     assert!(visible(&hud, "hud").is_none());
 }
@@ -45,7 +40,7 @@ fn activating_workspace_two_shows_the_hud_then_it_hides() {
 /// Activating workspace 7 shows only monitor B's capsule, with workspaces 6–10.
 #[test]
 fn activating_workspace_seven_shows_only_monitor_bs_hud() {
-    let app = App::start(
+    let mut app = App::start(
         vec![
             monitor_with_workspaces("A", 0, 1..=5, 1, true, &[]),
             monitor_with_workspaces("B", 1920, 6..=10, 6, false, &[]),
@@ -53,12 +48,8 @@ fn activating_workspace_seven_shows_only_monitor_bs_hud() {
         "",
         "",
     );
-    let mut a =
-        rune::App::new(hud::app_spec(app.session.clone(), "A")).headless_runtime((960.0, 180.0), Env::default());
-    let mut b =
-        rune::App::new(hud::app_spec(app.session.clone(), "B")).headless_runtime((960.0, 180.0), Env::default());
-    a.frame(0.0);
-    b.frame(0.0);
+    let mut a = app.hud("A");
+    let mut b = app.hud("B");
     assert!(visible(&a, "hud").is_none());
     assert!(visible(&b, "hud").is_none());
 
@@ -71,7 +62,7 @@ fn activating_workspace_seven_shows_only_monitor_bs_hud() {
     );
     app.wait_for_snapshot("workspace 7 activation", |s| focused_workspace_is(s, "7"));
     for _ in 0..20 {
-        app.frame(&mut b, 10);
+        b.frame(0.01);
         a.frame(0.01);
         assert!(visible(&a, "hud").is_none());
     }
@@ -82,10 +73,8 @@ fn activating_workspace_seven_shows_only_monitor_bs_hud() {
 /// Moving Chrome to workspace 3 shows the HUD with its icon at the destination.
 #[test]
 fn moving_chrome_to_workspace_three_shows_the_hud_with_its_icon_there() {
-    let app = App::start(one_monitor(3, 1, &[(1, 41, "chrome", true)]), "", "");
-    let mut hud =
-        rune::App::new(hud::app_spec(app.session.clone(), "A")).headless_runtime((960.0, 180.0), Env::default());
-    hud.frame(0.0);
+    let mut app = App::start(one_monitor(3, 1, &[(1, 41, "chrome", true)]), "", "");
+    let mut hud = app.hud("A");
 
     app.publish(one_monitor(3, 1, &[(3, 41, "chrome", false)]), "focus_changed");
     app.wait_for_snapshot("Chrome on workspace 3", |s| {
@@ -95,7 +84,7 @@ fn moving_chrome_to_workspace_three_shows_the_hud_with_its_icon_there() {
             .any(|w| w.name == "3" && w.windows.iter().any(|window| window.handle == 41))
     });
     for _ in 0..20 {
-        app.frame(&mut hud, 10);
+        hud.frame(0.01);
     }
     assert!(visible(&hud, "hud").is_some());
     assert!(visible(&hud, "icon:3:chrome").is_some());
@@ -105,14 +94,12 @@ fn moving_chrome_to_workspace_three_shows_the_hud_with_its_icon_there() {
 /// Window focus changing within the focused workspace leaves the HUD hidden.
 #[test]
 fn changing_window_focus_on_the_same_workspace_does_not_show_the_hud() {
-    let app = App::start(
+    let mut app = App::start(
         one_monitor(3, 1, &[(1, 41, "chrome", true), (1, 42, "code", false)]),
         "",
         "",
     );
-    let mut hud =
-        rune::App::new(hud::app_spec(app.session.clone(), "A")).headless_runtime((960.0, 180.0), Env::default());
-    hud.frame(0.0);
+    let mut hud = app.hud("A");
 
     app.publish(
         one_monitor(3, 1, &[(1, 41, "chrome", false), (1, 42, "code", true)]),
@@ -123,7 +110,7 @@ fn changing_window_focus_on_the_same_workspace_does_not_show_the_hud() {
             .is_some_and(|w| w.name == "1" && w.windows.iter().any(|window| window.handle == 42 && window.has_focus))
     });
     for _ in 0..20 {
-        app.frame(&mut hud, 10);
+        hud.frame(0.01);
         assert!(visible(&hud, "hud").is_none());
     }
 }
@@ -131,15 +118,13 @@ fn changing_window_focus_on_the_same_workspace_does_not_show_the_hud() {
 /// A workspace activation leaves the HUD hidden when settings disable it.
 #[test]
 fn activating_a_workspace_with_the_hud_disabled_does_not_show_it() {
-    let app = App::start(one_monitor(3, 1, &[]), "hud_enabled = false\n", "");
-    let mut hud =
-        rune::App::new(hud::app_spec(app.session.clone(), "A")).headless_runtime((960.0, 180.0), Env::default());
-    hud.frame(0.0);
+    let mut app = App::start(one_monitor(3, 1, &[]), "hud_enabled = false\n", "");
+    let mut hud = app.hud("A");
 
     app.publish(one_monitor(3, 2, &[]), "workspace_activated");
     app.wait_for_snapshot("workspace 2 activation", |s| focused_workspace_is(s, "2"));
     for _ in 0..20 {
-        app.frame(&mut hud, 10);
+        hud.frame(0.01);
         assert!(visible(&hud, "hud").is_none());
     }
 }
