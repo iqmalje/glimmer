@@ -3,6 +3,8 @@
 //! Scaffold only. The spec (`docs/specs/glaze-hud.md`) describes what this becomes. Everything
 //! testable lives in this library so `tests/` can drive it; `main.rs` only launches it.
 
+pub mod fake_glazewm;
+
 use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, col, text};
 
