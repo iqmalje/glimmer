@@ -21,8 +21,8 @@ fn main() -> anyhow::Result<()> {
         .windowless();
     let handle = app.handle();
     let hidden = rune::WindowOptions { visible: false, ..Default::default() };
-    let board_spec = rune::AppSpec::new("glaze-hud board", (480.0, 360.0), State::default, glaze_hud::board_view);
-    let (_, board) = app.window(rune::WindowSpec::new("board", board_spec).options(hidden));
+    let board_spec = rune::AppSpec::new("glaze-hud board", glaze_hud::board::SIZE, State::default, glaze_hud::board::view);
+    let (board_app, board) = app.window(rune::WindowSpec::new("board", board_spec).options(hidden));
     let settings_path = Settings::default_path()?;
     let menu = Core::default().with_settings_file(settings_path.clone()).menu();
     let menu_handle = handle.clone();
@@ -45,6 +45,7 @@ fn main() -> anyhow::Result<()> {
     app.init(move || {
         let mut state = State::new(core, Some(tray));
         state.board = Some(board);
+        state.board_app = Some(board_app);
         state
     })
     .run();

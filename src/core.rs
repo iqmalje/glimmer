@@ -4,11 +4,11 @@
 //! Time is injected: every input carries `now`, the caller's clock reading, so tests can drive it.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use crate::bridge::BridgeEvent;
-use crate::rules::RulesFile;
+use crate::rules::{Assignments, RulesFile};
 use crate::settings::{HudPosition, Settings};
 use crate::snapshot::Snapshot;
 use crate::tray::MenuAction;
@@ -55,6 +55,8 @@ pub struct Core {
     settings: Settings,
     /// Where `settings` are saved; `None` keeps them in memory only.
     settings_path: Option<PathBuf>,
+    /// Where `wm-reload-config` replies go while a rules save waits for one.
+    reload_replies: Option<Sender<Result<(), String>>>,
 }
 
 impl Core {
@@ -109,6 +111,39 @@ impl Core {
         vec![]
     }
 
+    /// A core with this one's bridge and nothing else, for `bridge_from` in another window.
+    pub fn clone_bridge(&self) -> Core {
+        Core { commands: self.commands.clone(), ..Core::default() }
+    }
+
+    /// Shares `other`'s bridge when this core has none, so a second window can send commands.
+    pub fn bridge_from(&mut self, other: &Core) {
+        if self.commands.is_none() {
+            self.commands = other.commands.clone();
+        }
+    }
+
+    /// Saves `assignments` to the rules file on a worker thread, reloading GlazeWM and waiting for
+    /// its reply (fed through `apply`); a rejected reload restores the file. `done` gets the result.
+    pub fn save_rules(
+        &mut self,
+        assignments: Assignments,
+        done: impl FnOnce(anyhow::Result<()>) + Send + 'static,
+    ) -> anyhow::Result<()> {
+        let file = self.rules_file()?;
+        let commands = self.commands.clone().ok_or_else(|| anyhow::anyhow!("not connected to GlazeWM"))?;
+        let (replies, rx) = channel();
+        self.reload_replies = Some(replies);
+        std::thread::spawn(move || {
+            done(file.save(&assignments, || {
+                commands.send("wm-reload-config".into())?;
+                let reply = rx.recv_timeout(Duration::from_secs(10))?;
+                reply.map_err(|e| anyhow::anyhow!(e))
+            }))
+        });
+        Ok(())
+    }
+
     /// Sends a GlazeWM command (without the `command ` prefix, e.g. `wm-toggle-pause`). Its reply
     /// comes back through `apply` as `BridgeEvent::CommandReply`.
     pub fn send_command(&self, command: &str) {
@@ -126,7 +161,9 @@ impl Core {
                 return vec![];
             }
             BridgeEvent::CommandReply { command, result } => {
-                // shortcut: failures are only logged; the board will act on its reload's reply.
+                if command == "wm-reload-config" {
+                    self.reload_replies.iter().for_each(|r| drop(r.send(result.clone())));
+                }
                 if let Err(e) = result {
                     tracing::warn!("GlazeWM rejected {command:?}: {e}");
                 }
