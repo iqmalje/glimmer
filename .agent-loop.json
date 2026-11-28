@@ -1,0 +1,5 @@
+{
+  "base": "main",
+  "verify": "cargo test",
+  "acceptance": "tests/acceptance/"
+}
