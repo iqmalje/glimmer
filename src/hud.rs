@@ -9,13 +9,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use anyhow::Context;
+use rune::raw_window_handle::RawWindowHandle;
 use rune::tok::type_;
 use rune::{
     AppSpec, Color, Cx, Display, El, Pixels, Tx, Waker, WindowHandle, WindowOptions, WindowSpec,
     WindowsWindowOptions, col, el, row, text,
 };
+use windows::Win32::Foundation::{COLORREF, HWND};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+};
 
-use crate::icons::Icons;
+use crate::icons::{self, Icons};
 use crate::settings::HudPosition;
 use crate::snapshot::{Monitor, Snapshot};
 
@@ -144,7 +150,38 @@ fn open_overlay(monitor_id: &str, display: &Display, feed: HudFeed) -> WindowHan
     let insets = ((work_y - top) as f32 / scale, (top + height - work_y - work_h as i32) as f32 / scale);
     let options = WindowOptions::overlay(display)
         .windows(WindowsWindowOptions::default().no_activate(true).tool_window(true));
-    rune::open_window(WindowSpec::from_app(format!("hud:{monitor_id}"), app(feed, insets)).configured_options(options))
+    let (at, px) = (display.position, display.size);
+    tracing::debug!("HUD overlay for monitor {monitor_id} at {at:?}, {px:?} px, insets {insets:?} pt");
+    let id = monitor_id.to_string();
+    let spec = WindowSpec::from_app(format!("hud:{monitor_id}"), app(feed, insets))
+        .configured_options(options)
+        .on_created(move |window| {
+            let hwnd = window.with_raw_handle(|h| match h.as_raw() {
+                RawWindowHandle::Win32(w) => Some(HWND(w.hwnd.get() as *mut _)),
+                _ => None,
+            });
+            match hwnd.ok().flatten().map(compose_layered) {
+                Some(Ok(())) => tracing::debug!("HUD overlay for monitor {id} created, layered and composed"),
+                Some(Err(e)) => tracing::warn!("HUD overlay for monitor {id} stays invisible: {e:#}"),
+                None => tracing::warn!("HUD overlay for monitor {id} has no Win32 window"),
+            }
+        });
+    rune::open_window(spec)
+}
+
+/// Gives `hwnd` opaque layered attributes so Windows composes it.
+///
+/// winit makes a click-through window `WS_EX_LAYERED` but never sets its layered attributes, and
+/// Windows never composes a layered window without them: the overlay drew every frame and none
+/// reached the screen. Opaque attributes leave the content's own alpha as its only transparency,
+/// as Rune's own overlays do.
+pub fn compose_layered(hwnd: HWND) -> anyhow::Result<()> {
+    // SAFETY: style and attribute changes on a live window of this thread; a stale `hwnd` fails.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).context("set layered attributes")
+    }
 }
 
 /// One monitor's HUD window state.
@@ -167,8 +204,8 @@ pub struct Hud {
     insets: (f32, f32),
     /// App icons by process name.
     icons: Icons,
-    /// Their pixels, uploaded once each.
-    pixels: HashMap<String, Pixels>,
+    /// Their pixels, uploaded once each, and a fallback tile's letter.
+    pixels: HashMap<String, (Pixels, Option<char>)>,
 }
 
 impl Hud {
@@ -230,9 +267,11 @@ fn poll(hud: &mut Hud, t: f64, tx: &mut Tx) -> bool {
                 let icon = hud.icons.get(window.handle as isize, &window.process_name);
                 let pixels = Pixels::new();
                 pixels.set(icon.width, icon.height, icon.rgba.clone());
-                hud.pixels.insert(window.process_name.clone(), pixels);
+                hud.pixels.insert(window.process_name.clone(), (pixels, icon.letter));
             }
         }
+        let shown = monitor.workspaces.iter().find(|w| w.is_displayed).map(|w| w.label().to_string());
+        tracing::debug!("HUD shows on monitor {} at {position:?}: workspace {shown:?}", monitor.id);
         (hud.seen, hud.position, hud.slide) = (seen, position, (from, t));
         hud.monitor = Some(monitor);
         hud.shown_at = Some(t);
@@ -243,6 +282,7 @@ fn poll(hud: &mut Hud, t: f64, tx: &mut Tx) -> bool {
             true
         }
         Some(_) => {
+            tracing::debug!("HUD hides on monitor {}", hud.monitor.as_ref().map_or("?", |m| m.id.as_str()));
             hud.shown_at = None;
             true
         }
@@ -259,6 +299,7 @@ pub fn view(hud: &Hud, _: &mut Cx<Hud>) -> El {
     };
     let (Some(at), Some(monitor)) = (hud.shown_at, &hud.monitor) else { return root };
     let opacity = 1.0 - ((hud.now - at - VISIBLE) / FADE).clamp(0.0, 1.0) as f32;
+    tracing::debug!("HUD frame on monitor {} at {:.3} s, opacity {opacity:.2}", monitor.id, hud.now - at);
     let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
     let marker = el()
         .key("marker")
@@ -272,10 +313,10 @@ pub fn view(hud: &Hud, _: &mut Cx<Hud>) -> El {
         let apps: Vec<_> = w.windows.iter().map(|win| win.process_name.as_str()).filter(|p| seen.insert(*p)).collect();
         let mut icons = row().gap(3.0).items_center();
         for process in apps.iter().take(MAX_ICONS) {
-            let icon = el().key(format!("icon:{}:{process}", w.name)).size(ICON, ICON);
+            let key = format!("icon:{}:{process}", w.name);
             icons = icons.child(match hud.pixels.get(*process) {
-                Some(pixels) => icon.pixels(pixels),
-                None => icon,
+                Some((pixels, letter)) => icons::tile(key, pixels, *letter, ICON),
+                None => el().key(key).size(ICON, ICON),
             });
         }
         if apps.len() > MAX_ICONS {
@@ -368,6 +409,36 @@ mod tests {
         feed.show(screen("1", &[]), HudPosition::Top);
         rt.frame(0.05);
         assert!((rect(&rt, "hud").unwrap()[1] - MARGIN).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_click_through_overlay_gets_the_layered_attributes_windows_needs_to_compose_it() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetLayeredWindowAttributes, LAYERED_WINDOW_ATTRIBUTES_FLAGS, WS_EX_TRANSPARENT, WS_POPUP,
+        };
+        // What winit makes of a click-through overlay: layered, never shown, no attributes.
+        let hwnd = unsafe {
+            CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None)
+        }
+        .unwrap();
+        let attributes = || {
+            let (mut alpha, mut flags) = (0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+            unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }.ok().map(|_| (alpha, flags))
+        };
+        assert_eq!(attributes(), None, "Windows composes no layered window in this state");
+        compose_layered(hwnd).unwrap();
+        assert_eq!(attributes(), Some((255, LWA_ALPHA)));
+        unsafe { DestroyWindow(hwnd) }.unwrap();
+    }
+
+    #[test]
+    fn an_app_without_an_icon_shows_its_letter() {
+        let feed = HudFeed::default();
+        let mut rt = runtime(&feed);
+        feed.show(screen("1", &["obsidian"]), HudPosition::Bottom);
+        rt.frame(0.05);
+        let letter = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("letter:icon:1:obsidian")).and_then(|e| e.text);
+        assert_eq!(letter.as_deref(), Some("O"));
     }
 
     #[test]

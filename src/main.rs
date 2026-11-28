@@ -16,8 +16,12 @@ fn main() -> anyhow::Result<()> {
             borderless: true,
             always_on_top: true,
             resizable: false,
+            // The popup fits its content (`tray_popup::size`), smaller than Rune's default minimum.
+            min_size: Some((0.0, 0.0)),
             ..Default::default()
         })
+        // A tool window: no taskbar button, and GlazeWM leaves it alone instead of managing it.
+        .windows_window(rune::WindowsWindowOptions::default().tool_window(true))
         .windowless();
     let handle = app.handle();
     let hidden = rune::WindowOptions { visible: false, ..Default::default() };

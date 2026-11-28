@@ -4,32 +4,74 @@
 use std::collections::HashSet;
 
 use rune::tok::{self, type_};
-use rune::{El, Key, Pixels, Tx, col, el, row, text};
+use rune::{Display, El, Key, Pixels, Tx, col, row, text};
 
 use crate::State;
-use crate::snapshot::Workspace;
+use crate::icons;
+use crate::snapshot::{Snapshot, Workspace};
 
-/// The popup window's size in logical points.
-pub const SIZE: (f32, f32) = (480.0, 400.0);
+/// The popup window's size in logical points before its first snapshot.
+pub const SIZE: (f32, f32) = (224.0, 60.0);
 
 /// App icon side in points.
 const ICON: f32 = 20.0;
+/// A monitor column's width in points.
+const COLUMN: f32 = 200.0;
+/// A workspace row's height in points.
+const ROW: f32 = 36.0;
+/// Points between workspace rows.
+const ROW_GAP: f32 = 6.0;
+/// Points between monitor columns, and around them.
+const PAD: f32 = 12.0;
+/// Points kept for a workspace's name; longer names truncate.
+const LABEL: f32 = 64.0;
+/// Physical pixels between the popup and the tray icon.
+const GAP: i32 = 8;
 
-/// Where to put a `size` popup (physical pixels) beside the tray icon `rect` (`[x, y, w, h]`):
-/// centred on the icon, on the side of it facing the screen's middle, taskbar-style.
-/// shortcut: assumes a bottom taskbar and the primary monitor, upgrade by clamping to the work area.
-pub fn position(rect: [i32; 4], size: (i32, i32)) -> (i32, i32) {
-    let [x, y, w, _] = rect;
-    (x + w / 2 - size.0 / 2, y - size.1 - 8)
+/// The popup's size in logical points for `snapshot`: just its monitor columns, padded.
+pub fn size(snapshot: &Snapshot) -> (f32, f32) {
+    let columns = snapshot.monitors.len().max(1) as f32;
+    let rows = snapshot.monitors.iter().map(|m| m.workspaces.len()).max().unwrap_or(0).max(1) as f32;
+    (2.0 * PAD + columns * COLUMN + (columns - 1.0) * PAD, 2.0 * PAD + rows * ROW + (rows - 1.0) * ROW_GAP)
 }
 
-/// Opens the popup: positions it by the tray icon and shows it with focus.
+/// Where to put a `size` popup (physical pixels) beside the tray icon `rect` (`[x, y, w, h]`):
+/// centred on the icon and above it, then pushed inside `work` (the work area's origin and size),
+/// which puts it beside the taskbar on whichever edge that sits.
+pub fn position(rect: [i32; 4], size: (i32, i32), work: ((i32, i32), (u32, u32))) -> (i32, i32) {
+    let [x, y, w, _] = rect;
+    let ((left, top), (width, height)) = work;
+    let inside = |v: i32, start: i32, span: u32, len: i32| v.min(start + span as i32 - len).max(start);
+    (inside(x + w / 2 - size.0 / 2, left, width, size.0), inside(y - size.1 - GAP, top, height, size.1))
+}
+
+/// The display holding the tray icon `rect`'s centre, else the primary one.
+fn display_of(rect: [i32; 4], displays: &[Display]) -> Option<&Display> {
+    let (cx, cy) = (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+    let holds = |d: &&Display| {
+        let ((x, y), (w, h)) = (d.position, d.size);
+        (x..x + w as i32).contains(&cx) && (y..y + h as i32).contains(&cy)
+    };
+    displays.iter().find(holds).or_else(|| displays.iter().find(|d| d.primary)).or(displays.first())
+}
+
+/// Opens the popup: sizes it to its content, places it beside the tray icon and shows it with
+/// focus.
 pub fn open(state: &mut State, tx: &mut Tx, handle: &rune::AppHandle<State>) {
     state.popup_open = true;
     // Escape reaches the popup only while it holds keyboard focus.
     tx.focus_when_shown("tray-popup", false);
+    let points = state.core.snapshot().map_or(SIZE, size);
+    tx.resize_window_instant(points);
     if let Some(rect) = state.tray.as_ref().and_then(|t| t.rect()) {
-        handle.set_position(position(rect, (SIZE.0 as i32, SIZE.1 as i32)));
+        let displays = rune::displays();
+        if let Some(display) = display_of(rect, &displays) {
+            let scale = display.scale.max(1.0) as f32;
+            let pixels = ((points.0 * scale).round() as i32, (points.1 * scale).round() as i32);
+            let at = position(rect, pixels, display.work_area());
+            tracing::debug!("tray popup at {at:?}, {pixels:?} px, beside the tray icon at {rect:?}");
+            handle.set_position(at);
+        }
     }
     handle.open();
 }
@@ -43,12 +85,12 @@ fn close(state: &mut State, tx: &mut Tx) {
 /// The popup view: monitors left to right, each listing its workspaces.
 pub fn view(state: &State, _: &mut rune::Cx<State>) -> El {
     let t = tok::theme(true);
-    let mut monitors = row().gap(12.0).padding(12.0);
+    let mut monitors = row().gap(PAD).padding(PAD);
     if let Some(snapshot) = state.core.snapshot().filter(|_| state.popup_open) {
         let mut sorted: Vec<_> = snapshot.monitors.iter().collect();
         sorted.sort_by_key(|m| m.rect.0);
         for m in sorted {
-            let mut column = col().key(format!("monitor:{}", m.id)).gap(6.0).w(200.0);
+            let mut column = col().key(format!("monitor:{}", m.id)).gap(ROW_GAP).w(COLUMN);
             for w in &m.workspaces {
                 column = column.child(workspace_row(state, w));
             }
@@ -82,16 +124,18 @@ fn workspace_row(state: &State, w: &Workspace) -> El {
     let mut seen = HashSet::new();
     let mut r = row()
         .key(format!("workspace:{}", w.name))
+        .h(ROW)
+        .items_center()
         .gap(8.0)
-        .padding(8.0)
+        .px(8.0)
         .radius(8.0)
-        .fill(if w.has_focus { t.press } else { t.card })
-        .child(text(w.label()).font(type_::BODY).color(t.text).w(40.0));
+        .fill(if w.has_focus { tok::accent(0, true) } else { t.card })
+        .child(text(w.label()).key(format!("workspace-label:{}", w.name)).font(type_::BODY).color(t.text).w(LABEL).truncate());
     for win in w.windows.iter().filter(|win| seen.insert(win.process_name.as_str())) {
         let icon = state.icons.borrow_mut().get(win.handle as isize, &win.process_name);
         let pixels = Pixels::new();
         pixels.set(icon.width, icon.height, icon.rgba.clone());
-        r = r.child(el().key(format!("icon:{}:{}", w.name, win.process_name)).w(ICON).h(ICON).pixels(&pixels));
+        r = r.child(icons::tile(format!("icon:{}:{}", w.name, win.process_name), &pixels, icon.letter, ICON));
     }
     let name = w.name.clone();
     r.on_press_tx::<State>(move |s, tx| {
@@ -106,6 +150,25 @@ mod tests {
 
     #[test]
     fn popup_sits_above_and_centred_on_the_tray_icon() {
-        assert_eq!(position([1800, 1040, 32, 40], (480, 400)), (1800 + 16 - 240, 1040 - 408));
+        let work = ((0, 0), (1920, 1032));
+        assert_eq!(position([1800, 1040, 32, 40], (200, 300), work), (1800 + 16 - 100, 1040 - 308));
+    }
+
+    #[test]
+    fn popup_stays_inside_the_work_area() {
+        // Icon at the right end of a bottom taskbar: pushed left so its right edge meets the work area's.
+        assert_eq!(position([1900, 1040, 20, 40], (400, 300), ((0, 0), (1920, 1032))), (1520, 732));
+        // Top taskbar: below it rather than off the top.
+        assert_eq!(position([1800, 0, 32, 40], (200, 300), ((0, 48), (1920, 1032))), (1716, 48));
+        // A second monitor's work area, left of the primary.
+        assert_eq!(position([-40, 1040, 32, 40], (200, 300), ((-1920, 0), (1920, 1032))), (-200, 732));
+    }
+
+    #[test]
+    fn the_tray_icons_display_holds_its_centre() {
+        let display = |x, primary| Display { id: None, name: None, position: (x, 0), size: (1920, 1080), scale: 1.0, primary };
+        let displays = [display(0, true), display(-1920, false)];
+        assert_eq!(display_of([-40, 1040, 32, 40], &displays).map(|d| d.position.0), Some(-1920));
+        assert_eq!(display_of([9000, 0, 32, 40], &displays).map(|d| d.position.0), Some(0));
     }
 }

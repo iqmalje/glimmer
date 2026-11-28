@@ -163,7 +163,9 @@ mod popup {
         assert!(ui.snapshot(|s| !s.monitors.is_empty()));
         let mut state = State::new(ui.core, None);
         state.popup_open = true;
-        let mut rt = Runtime::new(state, tray_popup::view, tray_popup::SIZE, Env { system_dark: true, scale: 1.0 });
+        // Sized as `tray_popup::open` sizes the window.
+        let size = state.core.snapshot().map_or(tray_popup::SIZE, tray_popup::size);
+        let mut rt = Runtime::new(state, tray_popup::view, size, Env { system_dark: true, scale: 1.0 });
         rt.frame(0.0);
         rt
     }
@@ -205,6 +207,43 @@ mod popup {
             fake.frames().contains(&"command focus --workspace 3".to_string())
         });
         assert!(sent);
+    }
+
+    /// The element keyed `key`.
+    fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    #[test]
+    fn fits_its_content_highlights_the_focused_workspace_and_keeps_names_clear_of_icons() {
+        let fake = FakeGlazeWm::start();
+        let ws = |name: &str, on: bool, wins| workspace(name, on, on, wins);
+        // Handle 0 has no executable, so its icon is the lettered fallback tile.
+        let workspaces = vec![
+            ws("Main", false, vec![window(1, "code", "code", false)]),
+            ws("B", false, vec![]),
+            ws("C", false, vec![]),
+            ws("Gaming", true, vec![window(0, "steam", "Steam", true)]),
+            ws("S", false, vec![]),
+        ];
+        fake.set_monitors(vec![monitor("m1", "D1", (0, 0, 1920, 1080), true, workspaces)]);
+        let rt = open_popup(&fake);
+
+        let [x, y, w, h] = element(&rt, "monitor:m1").rect;
+        let (width, height) = tray_popup::size(rt.state.core.snapshot().unwrap());
+        assert!((x + w + x - width).abs() < 0.5 && (y + h + y - height).abs() < 0.5, "content {x},{y} {w}x{h} in {width}x{height}");
+        assert!(width < 300.0 && height < 300.0, "{width}x{height}");
+
+        let (focused, other) = (element(&rt, "workspace:Gaming").fill, element(&rt, "workspace:Main").fill);
+        assert!(focused.a == 1.0 && focused != other, "focused {focused:?}, other {other:?}");
+
+        let label = element(&rt, "workspace-label:Gaming");
+        let icon = element(&rt, "icon:Gaming:steam");
+        let text_w = label.text_size.unwrap()[0];
+        assert!(text_w <= label.rect[2] + 0.5 || label.text_cut, "text {text_w} in {:?}", label.rect);
+        assert!(icon.rect[0] >= label.rect[0] + label.rect[2], "label {:?}, icon {:?}", label.rect, icon.rect);
+
+        assert_eq!(element(&rt, "letter:icon:Gaming:steam").text.as_deref(), Some("S"));
     }
 
     #[test]

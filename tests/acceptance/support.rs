@@ -116,7 +116,11 @@ pub struct App {
 impl App {
     /// Starts the real library with the tray popup (the app's main window) as its view.
     pub fn start(monitors: Vec<Value>, settings: &str, config: &str) -> Self {
-        Self::launch(glaze_hud::app_spec(), tray_popup::SIZE, monitors, settings, config)
+        let mut app = Self::launch(glaze_hud::app_spec(), tray_popup::SIZE, monitors, settings, config);
+        // `tray_popup::open` fits the window to its content before showing it.
+        let size = app.ui.state.core.snapshot().map_or(tray_popup::SIZE, tray_popup::size);
+        app.ui.set_viewport(size, 1.0);
+        app
     }
 
     /// Starts the real library with the board as its view, opened as the tray menu opens it.

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use rune::{Color, El, Pixels, TextStyle, el, text};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, MAX_PATH};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, ReleaseDC,
@@ -66,6 +67,15 @@ pub fn fallback_tile(name: &str, size: u32) -> Icon {
     Icon { width: size, height: size, rgba, letter }
 }
 
+/// An app icon `side` points square keyed `key`: its `pixels`, with a fallback tile's `letter`
+/// drawn on top so the tile reads as the app rather than a blank square.
+pub fn tile(key: String, pixels: &Pixels, letter: Option<char>, side: f32) -> El {
+    let tile = el().key(key.clone()).size(side, side).center().pixels(pixels);
+    let Some(letter) = letter else { return tile };
+    let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    tile.child(text(letter.to_string()).key(format!("letter:{key}")).font(TextStyle::new(side * 0.6, 700.0)).color(white))
+}
+
 /// Finds the executable behind a window, looking through `ApplicationFrameHost` to the hosted app.
 fn exe_path_of_window(hwnd: isize) -> Result<String> {
     let hwnd = HWND(hwnd as *mut _);
@@ -122,6 +132,10 @@ pub fn extract_icon(path: &str, size: u32) -> Result<Icon> {
     let mut hicon = HICON::default();
     // SAFETY: `wide` is NUL-terminated and `hicon` outlives the call; the icon is destroyed below.
     unsafe { SHDefExtractIconW(PCWSTR(wide.as_ptr()), 0, 0, Some(&mut hicon), None, size) }.ok().context("extract icon")?;
+    // `S_FALSE` passes `.ok()` but leaves no icon: the file has none.
+    if hicon.is_invalid() {
+        bail!("no icon in {path}");
+    }
     let res = icon_pixels(hicon, size);
     // SAFETY: `hicon` was created above and is not used afterwards.
     let _ = unsafe { DestroyIcon(hicon) };
