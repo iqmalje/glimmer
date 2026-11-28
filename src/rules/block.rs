@@ -185,11 +185,20 @@ impl Block {
         let items = sequence
             .map(|n| children_of_kind(n, "block_sequence_item"))
             .unwrap_or_default();
-        let last = items.last().map_or(header_end, |n| content_end(*n));
-        let at = after_line(text, last);
+        let last = items.last().map(|n| last_token(*n));
+        let at = after_line(text, last.map_or(header_end, |n| n.end_byte()));
+        if let Some(scalar) = last.filter(|n| markers.is_none() && n.kind() == "block_scalar") {
+            let header = text[scalar.byte_range()].lines().next().unwrap_or_default();
+            // Clip chomping gains a line break at EOF; keep chomping loses its trailing blank lines.
+            ensure!(
+                !header.contains('+') && (header.contains('-') || text[..at].ends_with('\n')),
+                "the last window rule ends in a multi-line string that the managed block would \
+                 change; add the {BEGIN} and {END} comments by hand"
+            );
+        }
         let range = markers.clone().unwrap_or(at..at);
         for item in &items {
-            let span = item.start_byte()..content_end(*item);
+            let span = item.start_byte()..last_token(*item).end_byte();
             ensure!(
                 span.end <= range.start
                     || span.start >= range.end
@@ -393,15 +402,15 @@ fn child<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
     node.children(&mut cursor).find(|n| n.kind() == kind)
 }
 
-/// Find the byte after the last token, excluding trailing comment nodes.
-fn content_end(mut node: Node<'_>) -> usize {
+/// Find the last token, excluding trailing comment nodes.
+fn last_token(mut node: Node<'_>) -> Node<'_> {
     loop {
         if node.kind() == "block_scalar" {
-            return node.end_byte();
+            return node;
         }
         let mut cursor = node.walk();
         let Some(last) = node.children(&mut cursor).filter(|n| !n.is_extra()).last() else {
-            return node.end_byte();
+            return node;
         };
         node = last;
     }
