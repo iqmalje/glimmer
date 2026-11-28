@@ -12,6 +12,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Duration,
 };
 use tempfile::NamedTempFile;
 
@@ -30,7 +31,12 @@ pub fn read_assignments(config: &str) -> Result<Assignments> {
 pub fn write_assignments(config: &str, assignments: &Assignments) -> Result<String> {
     let block = block::Block::locate(config)?;
     block.read(config)?;
-    block.replace(config, assignments)
+    let output = block.replace(config, assignments)?;
+    ensure!(
+        read_assignments(&output).ok().as_ref() == Some(assignments),
+        "glaze-hud could not read back the rules it would write"
+    );
+    Ok(output)
 }
 
 /// A managed GlazeWM rule has exactly one command, process match and event.
@@ -142,6 +148,7 @@ impl RulesFile {
 
     /// Back up and install the rules, then ask the caller to reload GlazeWM.
     /// A reload error restores the backed-up bytes, reloads again, and returns the error.
+    /// Symlinks are followed, but a hard-linked config is replaced and loses its link.
     pub fn save(
         &self,
         assignments: &Assignments,
@@ -152,15 +159,30 @@ impl RulesFile {
         let _guard = SAVE
             .lock()
             .map_err(|_| anyhow::anyhow!("interrupted rules save"))?;
+        // Renaming over a symlink would replace the link instead of the file it points to.
+        let path = fs::canonicalize(&self.path)
+            .with_context(|| format!("resolving {}", self.path.display()))?;
         let original = self.load_text()?;
         let updated = write_assignments(&original, assignments)?;
-        let backup = self.path.with_added_extension("glaze-hud.bak");
+        let backup = path.with_added_extension("glaze-hud.bak");
         atomic_write(&backup, &original)?;
-        atomic_write(&self.path, &updated)?;
+        ensure!(
+            self.load_text()? == original,
+            "{} changed while saving; nothing was written",
+            self.path.display()
+        );
+        atomic_write(&path, &updated)?;
         if let Err(error) = reload() {
-            atomic_write(&self.path, &original).with_context(|| {
-                format!("reload failed ({error:#}) and restoring the backup failed")
-            })?;
+            atomic_write(&path, &original)
+                .or_else(|_| fs::write(&path, &original).context("writing in place"))
+                .with_context(|| {
+                    format!(
+                        "reload failed ({error:#}) and restoring the backup failed; \
+                         copy {} over {} by hand",
+                        backup.display(),
+                        path.display()
+                    )
+                })?;
             reload().with_context(|| {
                 format!("reload failed ({error:#}) and reloading the restored backup failed")
             })?;
@@ -182,7 +204,27 @@ fn atomic_write(path: &Path, text: &str) -> Result<()> {
     temp.write_all(text.as_bytes())
         .context("writing temp file")?;
     temp.as_file().sync_all().context("flushing temp file")?;
+    // Windows refuses the rename while any process, even a scanner, has the file open.
+    for _ in 1..10 {
+        match temp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if is_transient_lock(&error.error) => {
+                temp = error.file;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("replacing {}", path.display()));
+            }
+        }
+    }
     temp.persist(path)
         .with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
+}
+
+/// Report access-denied and sharing-violation errors, which clear once the other handle closes.
+fn is_transient_lock(error: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
 }

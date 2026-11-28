@@ -301,3 +301,87 @@ fn follows_config_path_from_the_bridge() -> Result<()> {
     handle.join().unwrap();
     Ok(())
 }
+
+/// The writer never returns a config whose managed block it cannot read back.
+#[test]
+fn refuses_output_it_cannot_read_back() {
+    assert!(write_assignments("? window_rules\n: - commands: [ignore]\n", &assignments()).is_err());
+}
+
+/// Appending after a trailing block scalar must not change that scalar's value.
+#[test]
+fn refuses_appends_that_would_change_a_final_block_scalar() {
+    for original in [
+        "window_rules:\n  - commands:\n      - |\n        custom",
+        "window_rules:\n  - commands:\n      - |+\n        custom\n\n\nkeybindings: []\n",
+    ] {
+        assert!(
+            write_assignments(original, &assignments()).is_err(),
+            "{original}"
+        );
+    }
+    for kept in [
+        "window_rules:\n  - commands:\n      - |\n        custom\n",
+        "window_rules:\n  - commands:\n      - |-\n        custom",
+    ] {
+        assert!(write_assignments(kept, &assignments()).is_ok(), "{kept}");
+    }
+}
+
+/// Scanners and GlazeWM briefly hold the config open; a save still lands, and so does a rollback.
+#[cfg(windows)]
+#[test]
+fn saves_and_restores_while_the_config_is_held_open() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("config.yaml");
+    let original = "window_rules:\n  - commands: [ignore]\n";
+    fs::write(&path, original)?;
+    let config = RulesFile::new(path.clone());
+    let reader = fs::File::open(&path)?;
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(reader);
+    });
+    config.save(&assignments(), || Ok(()))?;
+    release.join().unwrap();
+    assert_eq!(config.read()?, assignments());
+
+    let saved = fs::read_to_string(&path)?;
+    let mut held = None;
+    let error = config
+        .save(&Assignments::new(), || {
+            if held.is_none() {
+                held = Some(fs::File::open(&path)?);
+                bail!("GlazeWM rejected this config");
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("GlazeWM rejected"));
+    assert_eq!(fs::read_to_string(&path)?, saved);
+    Ok(())
+}
+
+/// A symlinked config keeps its link; the save lands in the file it points to.
+#[test]
+fn saves_through_a_symlinked_config() -> Result<()> {
+    let dir = tempdir()?;
+    let target = dir.path().join("dotfiles.yaml");
+    let link = dir.path().join("config.yaml");
+    fs::write(&target, "window_rules: []\n")?;
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&target, &link);
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link);
+    if linked.is_err() {
+        // Creating symlinks on Windows needs Developer Mode or an elevated shell.
+        return Ok(());
+    }
+    RulesFile::new(link.clone()).save(&assignments(), || Ok(()))?;
+    assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+    assert_eq!(
+        read_assignments(&fs::read_to_string(&target)?)?,
+        assignments()
+    );
+    Ok(())
+}
