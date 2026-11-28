@@ -246,6 +246,28 @@ fn failed_reload_restores_the_latest_backup_and_reloads_again() -> Result<()> {
     Ok(())
 }
 
+/// A hand edit made while GlazeWM was replying survives a rejected reload, reported as a conflict.
+#[test]
+fn rollback_leaves_a_config_edited_during_the_reload() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("config.yaml");
+    fs::write(&path, "window_rules: []\n")?;
+    let config = RulesFile::new(path.clone());
+    let edited = "window_rules: []\n# edited by hand\n";
+    let mut calls = 0;
+    let error = config
+        .save(&assignments(), || {
+            calls += 1;
+            fs::write(&path, edited)?;
+            bail!("GlazeWM rejected this config");
+        })
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("changed"), "{error:#}");
+    assert_eq!(calls, 1, "no second reload of a file glaze-hud didn't restore");
+    assert_eq!(fs::read_to_string(&path)?, edited);
+    Ok(())
+}
+
 /// Reject malformed input before making a backup or invoking the caller.
 #[test]
 fn malformed_save_leaves_config_and_backup_alone() -> Result<()> {

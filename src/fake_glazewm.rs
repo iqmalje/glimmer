@@ -49,6 +49,8 @@ struct Shared {
     /// Scripted behaviour by full request text: events to push before replying, and whether to
     /// then drop the connection instead of replying.
     scripts: HashMap<String, (Vec<Value>, bool)>,
+    /// Full request texts GlazeWM records but never answers, as if hung.
+    silent: Vec<String>,
     frames: Vec<String>,
     /// One entry per live connection: its outgoing queue and subscribed event names.
     conns: Vec<(usize, Sender<String>, Option<Vec<String>>)>,
@@ -132,6 +134,11 @@ impl FakeGlazeWm {
         self.shared.lock().unwrap().scripts.insert(request.to_string(), (events, hang_up));
     }
 
+    /// Scripts `request` (the full frame) to get no reply at all, the connection kept open.
+    pub fn script_silence(&self, request: &str) {
+        self.shared.lock().unwrap().silent.push(request.to_string());
+    }
+
     /// Pushes an event (a JSON object with an `eventType`) to every connection subscribed to it.
     pub fn push_event(&self, event: Value) {
         push(&self.shared.lock().unwrap(), event);
@@ -204,6 +211,9 @@ fn serve(stream: TcpStream, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
                     return;
                 }
                 let Some(reply) = reply else { return };
+                if shared.lock().unwrap().silent.contains(&text.to_string()) {
+                    continue;
+                }
                 if send(&mut ws, reply).is_err() {
                     return;
                 }

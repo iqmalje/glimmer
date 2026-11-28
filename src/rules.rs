@@ -141,13 +141,34 @@ impl RulesFile {
         read_assignments(&self.load_text()?)
     }
 
+    /// The workspaces the config declares, in its order, as (name, label): GlazeWM keeps an
+    /// inactive one out of its queries, but a window rule can still move apps there.
+    pub fn workspaces(&self) -> Result<Vec<(String, String)>> {
+        let config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&self.load_text()?)
+            .with_context(|| format!("parsing {}", self.path.display()))?;
+        // A name may be written unquoted, as a number.
+        let text = |v: &serde_yaml_ng::Value| match v {
+            serde_yaml_ng::Value::String(s) => Some(s.clone()),
+            serde_yaml_ng::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        };
+        let listed = config["workspaces"].as_sequence().into_iter().flatten();
+        Ok(listed
+            .filter_map(|w| {
+                let name = text(&w["name"])?;
+                Some((name.clone(), text(&w["display_name"]).unwrap_or(name)))
+            })
+            .collect())
+    }
+
     /// Read the latest file so manual edits made while the board is open survive a save.
     fn load_text(&self) -> Result<String> {
         fs::read_to_string(&self.path).with_context(|| format!("reading {}", self.path.display()))
     }
 
     /// Back up and install the rules, then ask the caller to reload GlazeWM.
-    /// A reload error restores the backed-up bytes, reloads again, and returns the error.
+    /// A reload error restores the backed-up bytes, reloads again, and returns the error, unless
+    /// another writer changed the file meanwhile: then it stays as they left it, a conflict.
     /// Symlinks are followed, but a hard-linked config is replaced and loses its link.
     pub fn save(
         &self,
@@ -173,6 +194,14 @@ impl RulesFile {
         );
         atomic_write(&path, &updated)?;
         if let Err(error) = reload() {
+            // shortcut: compare-then-replace still races a writer in between, upgrade to a file lock if that bites.
+            ensure!(
+                self.load_text()? == updated,
+                "reload failed ({error:#}) and {} changed since glaze-hud wrote it, so it was \
+                 left as is; the original is in {}",
+                path.display(),
+                backup.display()
+            );
             atomic_write(&path, &original)
                 .or_else(|_| fs::write(&path, &original).context("writing in place"))
                 .with_context(|| {

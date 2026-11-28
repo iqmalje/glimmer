@@ -134,6 +134,60 @@ fn opens_with_assignments_from_the_block_including_apps_not_running() {
 }
 
 #[test]
+fn lists_configured_workspaces_that_are_not_active() {
+    let mut f = Fixture::new(&format!("{HAND}workspaces:\n  - name: '1'\n  - name: 4\n    display_name: Mail\n"));
+    assert!(f.has("workspace:1") && f.has("workspace:3"));
+    f.click("app:chrome");
+    assert_eq!(f.text_of("menu:chrome:4").as_deref(), Some("Mail"));
+    f.click("menu:chrome:4");
+    assert!(f.has("assignment:4:chrome"));
+}
+
+#[test]
+fn edits_and_reopening_keep_a_save_in_flight() {
+    let mut f = Fixture::new(HAND);
+    f.drag("app:chrome", "workspace:1");
+    f.click("save");
+    // The outcome lands only when the board polls, so the save is still in flight here.
+    assert_eq!(f.rt.state.board_ui.status, board::Status::Saving);
+    f.click("app:code");
+    f.click("menu:code:2");
+    f.rt.update(|s, _| s.reset_board());
+    assert_eq!(f.rt.state.board_ui.status, board::Status::Saving);
+    f.click("save");
+    assert!(f.pump(|rt| rt.state.board_ui.status == board::Status::Saved));
+    let reloads = f.fake.frames().iter().filter(|fr| *fr == RELOAD).count();
+    assert_eq!(reloads, 1, "one save at a time");
+}
+
+#[test]
+fn a_tray_reload_reply_does_not_finish_a_board_save() {
+    let mut f = Fixture::new(HAND);
+    f.fake.script_command("wm-reload-config", Err("bad config".into()));
+    f.rt.update(|s, tx| s.menu_action(glaze_hud::tray::MenuAction::ReloadConfig, tx));
+    // The tray's reload is answered with an error, unseen by the board yet; the save's succeeds.
+    assert!(f.fake.wait_for_frame(RELOAD));
+    f.fake.script_command("wm-reload-config", Ok(()));
+    f.drag("app:chrome", "workspace:1");
+    f.click("save");
+    assert!(f.pump(|rt| rt.state.board_ui.status != board::Status::Saving));
+    assert_eq!(f.rt.state.board_ui.status, board::Status::Saved);
+}
+
+#[test]
+fn saving_while_paused_is_refused() {
+    let mut f = Fixture::new(HAND);
+    f.fake.set_paused(true);
+    f.fake.push_event(serde_json::json!({"eventType": "pause_changed", "isPaused": true}));
+    assert!(f.pump(|rt| rt.state.core.snapshot().is_some_and(|s| s.paused)));
+    f.drag("app:chrome", "workspace:1");
+    f.click("save");
+    assert!(f.text_of("save-error").unwrap().contains("paused"));
+    assert_eq!(fs::read_to_string(&f.config).unwrap(), HAND);
+    assert!(!f.fake.frames().contains(&RELOAD.to_string()));
+}
+
+#[test]
 fn the_app_menu_assigns_and_none_clears() {
     let mut f = Fixture::new(HAND);
     f.click("app:chrome");

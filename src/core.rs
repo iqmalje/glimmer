@@ -4,10 +4,14 @@
 //! Time is injected: every input carries `now`, the caller's clock reading, so tests can drive it.
 
 use std::path::PathBuf;
+
+use anyhow::{Context, ensure};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::bridge::BridgeEvent;
+use crate::bridge::{BridgeEvent, Request};
 use crate::rules::{Assignments, RulesFile};
 use crate::settings::{HudPosition, Settings};
 use crate::snapshot::{Monitor, Snapshot};
@@ -57,19 +61,38 @@ pub struct Core {
     snapshot: Option<Snapshot>,
     updated_at: Option<Duration>,
     loaded_config_path: Option<PathBuf>,
-    /// The bridge's command channel; `None` for a core with no bridge.
-    commands: Option<Sender<String>>,
+    /// The bridge and the save worker, shared with every core that took them through `bridge_from`.
+    link: Arc<Link>,
     settings: Settings,
     /// Where `settings` are saved; `None` keeps them in memory only.
     settings_path: Option<PathBuf>,
-    /// Where `wm-reload-config` replies go while a rules save waits for one.
-    reload_replies: Option<Sender<Result<(), String>>>,
 }
 
+/// What the cores of every window share: the bridge's command channel and the workers that must
+/// finish before the app quits.
+#[derive(Debug, Default)]
+struct Link {
+    /// The command channel; `None` with no bridge, or once `Core::shutdown` stopped it.
+    commands: Mutex<Option<Sender<Request>>>,
+    /// The bridge's thread, which ends once nothing can send it commands.
+    bridge: Mutex<Option<JoinHandle<()>>>,
+    /// The thread of the latest rules save, which holds its own sender until it commits or rolls back.
+    save: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Locks `m`, taking over a lock some panicking thread left behind.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long a rules save waits for GlazeWM to answer each `wm-reload-config`.
+const RELOAD_DEADLINE: Duration = Duration::from_secs(10);
+
 impl Core {
-    /// A core that sends commands on the bridge's command channel.
-    pub fn new(commands: Sender<String>) -> Self {
-        Self { commands: Some(commands), ..Self::default() }
+    /// A core that sends commands on the bridge's command channel, and stops `bridge` on shutdown.
+    pub fn new(commands: Sender<Request>, bridge: JoinHandle<()>) -> Self {
+        let link = Link { commands: Mutex::new(Some(commands)), bridge: Mutex::new(Some(bridge)), ..Link::default() };
+        Self { link: Arc::new(link), ..Self::default() }
     }
 
     /// Loads the settings from `path` and saves every change there.
@@ -120,41 +143,62 @@ impl Core {
 
     /// A core with this one's bridge and nothing else, for `bridge_from` in another window.
     pub fn clone_bridge(&self) -> Core {
-        Core { commands: self.commands.clone(), ..Core::default() }
+        Core { link: self.link.clone(), ..Core::default() }
     }
 
     /// Shares `other`'s bridge when this core has none, so a second window can send commands.
     pub fn bridge_from(&mut self, other: &Core) {
-        if self.commands.is_none() {
-            self.commands = other.commands.clone();
+        if lock(&self.link.commands).is_none() {
+            self.link = other.link.clone();
         }
     }
 
     /// Saves `assignments` to the rules file on a worker thread, reloading GlazeWM and waiting for
-    /// its reply (fed through `apply`); a rejected reload restores the file. `done` gets the result.
+    /// that reload's own reply; a rejected reload restores the file. `done` gets the result. One
+    /// save runs at a time, and none while GlazeWM is paused, since it then skips the reload but
+    /// still acknowledges it.
     pub fn save_rules(
         &mut self,
         assignments: Assignments,
         done: impl FnOnce(anyhow::Result<()>) + Send + 'static,
     ) -> anyhow::Result<()> {
+        ensure!(
+            !self.snapshot.as_ref().is_some_and(|s| s.paused),
+            "GlazeWM is paused and would skip the reload; resume tiling, then save"
+        );
+        let mut save = lock(&self.link.save);
+        ensure!(save.as_ref().is_none_or(|s| s.is_finished()), "a save is already in progress");
         let file = self.rules_file()?;
-        let commands = self.commands.clone().ok_or_else(|| anyhow::anyhow!("not connected to GlazeWM"))?;
-        let (replies, rx) = channel();
-        self.reload_replies = Some(replies);
-        std::thread::spawn(move || {
+        let commands = lock(&self.link.commands).clone().context("not connected to GlazeWM")?;
+        *save = Some(std::thread::spawn(move || {
             done(file.save(&assignments, || {
-                commands.send("wm-reload-config".into())?;
-                let reply = rx.recv_timeout(Duration::from_secs(10))?;
-                reply.map_err(|e| anyhow::anyhow!(e))
+                let (reply, rx) = channel();
+                commands
+                    .send(("wm-reload-config".into(), Some(reply)))
+                    .map_err(|_| anyhow::anyhow!("not connected to GlazeWM"))?;
+                let reply = rx.recv_timeout(RELOAD_DEADLINE).context("no reply to wm-reload-config")?;
+                reply.map_err(anyhow::Error::msg)
             }))
-        });
+        }));
         Ok(())
+    }
+
+    /// Before the app quits: lets the save in progress commit or roll back, then stops the bridge
+    /// and waits for it. Sends nothing afterwards.
+    pub fn shutdown(&self) {
+        drop(lock(&self.link.commands).take());
+        for worker in [&self.link.save, &self.link.bridge] {
+            let Some(worker) = lock(worker).take() else { continue };
+            if worker.join().is_err() {
+                tracing::warn!("a worker panicked before the app quit");
+            }
+        }
     }
 
     /// Sends a GlazeWM command (without the `command ` prefix, e.g. `wm-toggle-pause`). Its reply
     /// comes back through `apply` as `BridgeEvent::CommandReply`.
     pub fn send_command(&self, command: &str) {
-        if self.commands.as_ref().is_none_or(|c| c.send(command.to_string()).is_err()) {
+        if lock(&self.link.commands).as_ref().is_none_or(|c| c.send((command.to_string(), None)).is_err()) {
             tracing::warn!("no bridge to send {command:?} to");
         }
     }
@@ -168,9 +212,6 @@ impl Core {
                 return vec![];
             }
             BridgeEvent::CommandReply { command, result } => {
-                if command == "wm-reload-config" {
-                    self.reload_replies.iter().for_each(|r| drop(r.send(result.clone())));
-                }
                 if let Err(e) = result {
                     tracing::warn!("GlazeWM rejected {command:?}: {e}");
                 }
@@ -288,7 +329,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut core = Core::new(tx).with_settings_file(path.clone());
+        let mut core = Core::new(tx, std::thread::spawn(|| {})).with_settings_file(path.clone());
         assert_eq!(core.menu(), MenuState { show_hud: true, hud_at_top: false, pause_tiling_checked: false });
         core.menu_action(MenuAction::ShowHud);
         core.menu_action(MenuAction::HudAtTop);
@@ -296,7 +337,7 @@ mod tests {
         assert_eq!(reloaded.menu(), MenuState { show_hud: false, hud_at_top: true, pause_tiling_checked: false });
         core.menu_action(MenuAction::PauseTiling);
         core.menu_action(MenuAction::ReloadConfig);
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["wm-toggle-pause", "wm-reload-config"]);
+        assert_eq!(rx.try_iter().map(|(c, _)| c).collect::<Vec<_>>(), ["wm-toggle-pause", "wm-reload-config"]);
         assert_eq!(core.menu_action(MenuAction::DefaultApps), [Effect::OpenBoard]);
         assert_eq!(core.menu_action(MenuAction::Quit), [Effect::Quit]);
     }
@@ -304,5 +345,28 @@ mod tests {
     #[test]
     fn exiting_quits() {
         assert_eq!(Core::default().apply(BridgeEvent::Exiting, Duration::ZERO), [Effect::Quit]);
+    }
+
+    #[test]
+    fn shutdown_settles_the_save_in_progress_then_stops_the_bridge() {
+        use crate::fake_glazewm::FakeGlazeWm;
+        use std::sync::mpsc::TryRecvError;
+        let fake = FakeGlazeWm::start();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, "window_rules: []\n").unwrap();
+        let (tx, events) = channel();
+        let mut core = crate::start(fake.url(), move |e| drop(tx.send(e))).unwrap();
+        while !matches!(events.recv_timeout(Duration::from_secs(5)), Ok(BridgeEvent::Snapshot(_))) {}
+        core.apply(BridgeEvent::UserConfigChanged(path.clone()), Duration::ZERO);
+        let (done, saved) = channel();
+        let assignments: Assignments = [("chrome".into(), "1".into())].into();
+        core.save_rules(assignments.clone(), move |r| drop(done.send(r.map_err(|e| e.to_string())))).unwrap();
+        assert!(core.save_rules(assignments.clone(), |_| {}).is_err(), "one save at a time");
+        core.shutdown();
+        assert_eq!(saved.try_recv(), Ok(Ok(())));
+        assert_eq!(core.rules_file().unwrap().read().unwrap(), assignments);
+        while events.try_recv().is_ok() {}
+        assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected), "the bridge has ended");
     }
 }

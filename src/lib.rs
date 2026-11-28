@@ -77,7 +77,11 @@ impl State {
         for effect in effects {
             match effect {
                 Effect::Tray(view) => self.tray.iter().for_each(|t| tray::show(t, &view)),
-                Effect::Quit => tx.quit(),
+                Effect::Quit => {
+                    // Rune's quit ends the process at once, so the workers finish first.
+                    self.core.shutdown();
+                    tx.quit();
+                }
                 Effect::OpenBoard => {
                     self.board_app.iter().for_each(|b| b.update(|s: &mut State, _| s.reset_board()));
                     self.board.iter().for_each(|b| b.open());
@@ -107,8 +111,8 @@ pub fn app_spec() -> AppSpec<State> {
 
 /// Connects to GlazeWM at `url` and returns the core for the UI thread to own. `deliver` gets every
 /// bridge event in order, on the bridge thread, to pass to the UI thread's `Core::apply`. The
-/// bridge drops `deliver` once GlazeWM exits.
+/// bridge drops `deliver` once GlazeWM exits or `Core::shutdown` stops it.
 pub fn start(url: String, deliver: impl FnMut(BridgeEvent) + Send + 'static) -> anyhow::Result<Core> {
-    let (commands, _thread) = bridge::spawn(url, deliver)?;
-    Ok(Core::new(commands))
+    let (commands, thread) = bridge::spawn(url, deliver)?;
+    Ok(Core::new(commands, thread))
 }

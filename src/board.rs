@@ -48,6 +48,8 @@ pub struct Board {
     pub menu: Option<String>,
     /// How the last save went.
     pub status: Status,
+    /// The workspaces the config declares, as (name, label), loaded as the board opens.
+    pub configured: Vec<(String, String)>,
     /// This window's own handle, to wake it when a save finishes.
     pub handle: Option<AppHandle<State>>,
     results: Sender<Result<(), String>>,
@@ -58,23 +60,34 @@ impl Default for Board {
     /// An empty board.
     fn default() -> Self {
         let (results, finished) = channel();
-        Self { draft: Assignments::new(), menu: None, status: Status::Idle, handle: None, results, finished }
+        Self { draft: Assignments::new(), menu: None, status: Status::Idle, configured: Vec::new(), handle: None, results, finished }
     }
 }
 
 impl State {
-    /// Loads the managed block's assignments into a fresh board, as the board opens.
+    /// Loads the managed block's assignments and the configured workspaces into a fresh board,
+    /// as the board opens. A save in flight keeps its status, so its outcome still lands.
     pub fn reset_board(&mut self) {
-        let loaded = self.core.rules_file().and_then(|f| f.read());
+        let file = self.core.rules_file();
+        self.board_ui.configured = file.as_ref().ok().and_then(|f| f.workspaces().ok()).unwrap_or_default();
+        let loaded = file.and_then(|f| f.read());
         self.board_ui.menu = None;
-        (self.board_ui.draft, self.board_ui.status) = match loaded {
+        let status;
+        (self.board_ui.draft, status) = match loaded {
             Ok(draft) => (draft, Status::Idle),
             Err(e) => (Assignments::new(), Status::Failed(format!("{e:#}"))),
         };
+        if self.board_ui.status != Status::Saving {
+            self.board_ui.status = status;
+        }
     }
 
-    /// Starts saving the draft; the outcome lands in `board_ui.status` through `poll_board`.
+    /// Starts saving the draft, unless a save is in flight; the outcome lands in
+    /// `board_ui.status` through `poll_board`.
     pub fn save_board(&mut self) {
+        if self.board_ui.status == Status::Saving {
+            return;
+        }
         let results = self.board_ui.results.clone();
         let handle = self.board_ui.handle.clone();
         let started = self.core.save_rules(self.board_ui.draft.clone(), move |r| {
@@ -96,12 +109,19 @@ impl State {
         }
     }
 
-    /// Every workspace across monitors, left to right, as (name, label).
+    /// Every workspace across monitors, left to right, then the configured ones not active now,
+    /// as (name, label).
     fn board_workspaces(&self) -> Vec<(String, String)> {
-        let Some(snapshot) = self.core.snapshot() else { return vec![] };
-        let mut monitors: Vec<_> = snapshot.monitors.iter().collect();
+        let mut monitors: Vec<_> = self.core.snapshot().iter().flat_map(|s| &s.monitors).collect();
         monitors.sort_by_key(|m| m.rect.0);
-        monitors.iter().flat_map(|m| &m.workspaces).map(|w| (w.name.clone(), w.label().to_string())).collect()
+        let mut all: Vec<_> =
+            monitors.iter().flat_map(|m| &m.workspaces).map(|w| (w.name.clone(), w.label().to_string())).collect();
+        for (name, label) in &self.board_ui.configured {
+            if !all.iter().any(|(n, _)| n == name) {
+                all.push((name.clone(), label.clone()));
+            }
+        }
+        all
     }
 
     /// Running apps with their first window's handle, plus assigned apps that aren't running.
@@ -126,9 +146,11 @@ fn drop_target(workspaces: &[(String, String)], x: f32, y: f32) -> Option<&str> 
     workspaces.get(slot as usize).filter(|_| hit).map(|(name, _)| name.as_str())
 }
 
-/// Assigns `app` to `workspace`, or clears it.
+/// Assigns `app` to `workspace`, or clears it; a save in flight keeps its status.
 fn assign(state: &mut State, app: &str, workspace: Option<&str>) {
-    state.board_ui.status = Status::Idle;
+    if state.board_ui.status != Status::Saving {
+        state.board_ui.status = Status::Idle;
+    }
     match workspace {
         Some(w) => state.board_ui.draft.insert(app.to_owned(), w.to_owned()),
         None => state.board_ui.draft.remove(app),

@@ -11,11 +11,11 @@ use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 use tungstenite::stream::MaybeTlsStream;
@@ -43,6 +43,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(2);
 /// How long a read waits before the bridge checks its command channel again.
 const POLL: Duration = Duration::from_millis(20);
 
+/// How long a query or subscription waits for its reply before the bridge reconnects.
+const DEADLINE: Duration = Duration::from_secs(3);
+
 /// What the bridge reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeEvent {
@@ -68,14 +71,21 @@ pub fn url_from_env() -> String {
     std::env::var(URL_ENV).unwrap_or_else(|_| DEFAULT_URL.to_string())
 }
 
+/// Where one command's reply goes besides the sink: `Err` carries GlazeWM's error message.
+pub type Reply = Sender<Result<(), String>>;
+
+/// A command for the command channel (without the `command ` prefix, e.g. `focus --workspace 3`)
+/// and, for a caller waiting on that one command, where its reply goes.
+pub type Request = (String, Option<Reply>);
+
 /// Starts the bridge thread for `url`. `sink` gets every event in order, on the bridge thread.
-/// Returns the command channel (commands without the `command ` prefix, e.g.
-/// `focus --workspace 3`) and the thread, which ends after `BridgeEvent::Exiting`.
+/// Returns the command channel and the thread, which ends after `BridgeEvent::Exiting` or once
+/// every sender of the command channel is gone.
 pub fn spawn(
     url: String,
     mut sink: impl FnMut(BridgeEvent) + Send + 'static,
-) -> Result<(Sender<String>, JoinHandle<()>)> {
-    let (commands, queued) = channel();
+) -> Result<(Sender<Request>, JoinHandle<()>)> {
+    let (commands, queued) = channel::<Request>();
     let thread = thread::Builder::new()
         .name("glaze-hud-bridge".into())
         .spawn(move || {
@@ -84,17 +94,27 @@ pub fn spawn(
                 let mut pending = Vec::new();
                 let Err(e) = session(&url, &queued, &mut pending, &mut sink, &mut backoff);
                 // Commands in flight, or queued while disconnected, will never get a reply.
-                for command in pending.into_iter().chain(queued.try_iter()) {
-                    let result = Err("not connected to GlazeWM".to_string());
-                    sink(BridgeEvent::CommandReply { command, result });
+                for request in pending.into_iter().chain(queued.try_iter()) {
+                    answer(request, Err("not connected to GlazeWM".into()), &mut sink);
                 }
-                if e.is::<Exiting>() {
-                    info!("GlazeWM is exiting");
-                    sink(BridgeEvent::Exiting);
-                    return;
+                match e.downcast_ref::<End>() {
+                    Some(End::Exiting) => {
+                        info!("GlazeWM is exiting");
+                        sink(BridgeEvent::Exiting);
+                        return;
+                    }
+                    Some(End::Stopped) => return info!("the bridge stops: nothing can send it commands"),
+                    None => debug!("GlazeWM IPC unavailable, retrying in {backoff:?}: {e:#}"),
                 }
-                debug!("GlazeWM IPC unavailable, retrying in {backoff:?}: {e:#}");
-                thread::sleep(backoff);
+                // Waits out the backoff, failing commands sent meanwhile, until the senders are gone.
+                let until = Instant::now() + backoff;
+                loop {
+                    match queued.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                        Ok(request) => answer(request, Err("not connected to GlazeWM".into()), &mut sink),
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return info!("the bridge stops while disconnected"),
+                    }
+                }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         })
@@ -102,25 +122,41 @@ pub fn spawn(
     Ok((commands, thread))
 }
 
-/// The error that ends a session once GlazeWM announces `application_exiting`.
-#[derive(Debug)]
-struct Exiting;
+/// Hands `result` to the caller waiting on `request`, if any, and to the sink.
+fn answer((command, reply): Request, result: Result<(), String>, sink: &mut dyn FnMut(BridgeEvent)) {
+    if let Some(reply) = reply {
+        let _ = reply.send(result.clone());
+    }
+    sink(BridgeEvent::CommandReply { command, result });
+}
 
-impl std::fmt::Display for Exiting {
-    /// Describes the shutdown.
+/// Why the bridge stops instead of reconnecting.
+#[derive(Debug)]
+enum End {
+    /// GlazeWM announced `application_exiting`.
+    Exiting,
+    /// Every sender of the command channel is gone, so glaze-hud is quitting.
+    Stopped,
+}
+
+impl std::fmt::Display for End {
+    /// Describes the stop.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("GlazeWM is exiting")
+        f.write_str(match self {
+            End::Exiting => "GlazeWM is exiting",
+            End::Stopped => "the command channel closed",
+        })
     }
 }
 
-impl std::error::Error for Exiting {}
+impl std::error::Error for End {}
 
-/// Runs one connection until it fails or GlazeWM exits (an `Exiting` error). Commands sent but
+/// Runs one connection until it fails or stops for good (an `End` error). Commands sent but
 /// not yet answered stay in `pending` for the caller to fail.
 fn session(
     url: &str,
-    queued: &Receiver<String>,
-    pending: &mut Vec<String>,
+    queued: &Receiver<Request>,
+    pending: &mut Vec<Request>,
     sink: &mut dyn FnMut(BridgeEvent),
     backoff: &mut Duration,
 ) -> Result<Infallible> {
@@ -162,14 +198,16 @@ fn session(
 struct Conn<'a> {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     events: VecDeque<Value>,
-    pending: &'a mut Vec<String>,
+    pending: &'a mut Vec<Request>,
     sink: &'a mut dyn FnMut(BridgeEvent),
 }
 
 impl Conn<'_> {
-    /// Sends `request` and returns its reply's `data`, queueing events that arrive first.
+    /// Sends `request` and returns its reply's `data`, queueing events that arrive first. Gives
+    /// up after `DEADLINE`, so a GlazeWM that stops answering gets a fresh connection.
     fn ask(&mut self, request: &str) -> Result<Value> {
         self.ws.send(Message::text(request)).with_context(|| format!("send {request:?}"))?;
+        let deadline = Instant::now() + DEADLINE;
         loop {
             if let Some(mut reply) = self.read()?
                 && reply["clientMessage"] == request
@@ -179,6 +217,7 @@ impl Conn<'_> {
                 }
                 return Ok(reply["data"].take());
             }
+            ensure!(Instant::now() < deadline, "GlazeWM didn't answer {request:?} within {DEADLINE:?}");
         }
     }
 
@@ -192,15 +231,21 @@ impl Conn<'_> {
     }
 
     /// The next event, queued or read from the socket, sending queued commands while waiting.
-    fn next_event(&mut self, queued: &Receiver<String>) -> Result<Value> {
+    /// Ends the session with `End::Stopped` once every sender of `queued` is gone.
+    fn next_event(&mut self, queued: &Receiver<Request>) -> Result<Value> {
         loop {
             if let Some(event) = self.events.pop_front() {
                 return Ok(event);
             }
-            for command in queued.try_iter() {
-                let frame = format!("command {command}");
+            loop {
+                let request = match queued.try_recv() {
+                    Ok(request) => request,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => bail!(End::Stopped),
+                };
+                let frame = format!("command {}", request.0);
+                self.pending.push(request);
                 self.ws.send(Message::text(&frame)).with_context(|| format!("send {frame:?}"))?;
-                self.pending.push(command);
             }
             self.read()?;
         }
@@ -223,19 +268,20 @@ impl Conn<'_> {
             let event = msg["data"].take();
             // Handled as soon as it's read, so a socket closing mid-query can't swallow it.
             if event["eventType"] == "application_exiting" {
-                bail!(Exiting);
+                bail!(End::Exiting);
             }
             self.events.push_back(event);
             return Ok(None);
         }
         let command = msg["clientMessage"].as_str().and_then(|m| m.strip_prefix("command "));
-        if let Some(i) = command.and_then(|c| self.pending.iter().position(|p| p == c)) {
-            let command = self.pending.remove(i);
+        // GlazeWM answers in order, so a reply goes to the oldest request with its text.
+        if let Some(i) = command.and_then(|c| self.pending.iter().position(|p| p.0 == c)) {
+            let request = self.pending.remove(i);
             let result = match msg["success"] == true {
                 true => Ok(()),
                 false => Err(msg["error"].as_str().unwrap_or("command failed").to_string()),
             };
-            (self.sink)(BridgeEvent::CommandReply { command, result });
+            answer(request, result, self.sink);
             return Ok(None);
         }
         Ok(Some(msg))
@@ -257,7 +303,7 @@ mod tests {
     }
 
     /// Starts a bridge against `fake`, its events on a channel.
-    fn start(fake: &FakeGlazeWm) -> (Sender<String>, JoinHandle<()>, Receiver<BridgeEvent>) {
+    fn start(fake: &FakeGlazeWm) -> (Sender<Request>, JoinHandle<()>, Receiver<BridgeEvent>) {
         let (tx, rx) = channel();
         let (commands, thread) = spawn(fake.url(), move |e| {
             let _ = tx.send(e);
@@ -289,29 +335,65 @@ mod tests {
         // Like GlazeWM, the fake emits the command's event before its reply.
         fake.set_monitors(monitors("2"));
         fake.script_request("command focus --workspace 2", vec![json!({"eventType": "workspace_activated"})], false);
-        commands.send("focus --workspace 2".into()).unwrap();
+        commands.send(("focus --workspace 2".into(), None)).unwrap();
         let seen = until(&rx, |e| focused(e, "2"));
         let reply = BridgeEvent::CommandReply { command: "focus --workspace 2".into(), result: Ok(()) };
         assert_eq!(seen[seen.len() - 2], reply, "{seen:?}");
     }
 
     #[test]
-    fn a_rejected_command_reports_its_error() {
+    fn a_rejected_command_reports_its_error_to_its_caller_and_the_sink() {
         let fake = FakeGlazeWm::start();
         fake.set_monitors(monitors("1"));
         fake.script_command("wm-reload-config", Err("bad config".into()));
         let (commands, _, rx) = start(&fake);
         until(&rx, |e| matches!(e, BridgeEvent::Snapshot(_)));
-        commands.send("wm-reload-config".into()).unwrap();
+        let (reply_tx, replies) = channel();
+        commands.send(("wm-reload-config".into(), None)).unwrap();
+        commands.send(("wm-reload-config".into(), Some(reply_tx))).unwrap();
         let reply = BridgeEvent::CommandReply { command: "wm-reload-config".into(), result: Err("bad config".into()) };
         until(&rx, |e| *e == reply);
+        assert_eq!(replies.recv_timeout(Duration::from_secs(5)), Ok(Err("bad config".into())));
+        assert!(replies.try_recv().is_err(), "one reply per request");
+    }
+
+    #[test]
+    fn stops_once_nothing_can_send_it_commands() {
+        let wait = |thread: JoinHandle<()>| {
+            let began = Instant::now();
+            while !thread.is_finished() && began.elapsed() < Duration::from_secs(3) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            thread.is_finished()
+        };
+        let fake = FakeGlazeWm::start();
+        fake.set_monitors(monitors("1"));
+        let (commands, thread, rx) = start(&fake);
+        until(&rx, |e| matches!(e, BridgeEvent::Snapshot(_)));
+        drop(commands);
+        assert!(wait(thread), "connected");
+        let (commands, thread, _rx) = start(&FakeGlazeWm::reserve());
+        drop(commands);
+        assert!(wait(thread), "disconnected");
+    }
+
+    #[test]
+    fn a_query_without_a_reply_gives_up_and_reconnects() {
+        let fake = FakeGlazeWm::start();
+        fake.script_silence("query monitors");
+        let _bridge = start(&fake);
+        let began = Instant::now();
+        while fake.frames().iter().filter(|f| f.starts_with("sub -e")).count() < 2 {
+            assert!(began.elapsed() < DEADLINE + Duration::from_secs(2), "still waiting on the first query");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
     fn exiting_mid_query_stops_the_bridge() {
         let fake = FakeGlazeWm::start();
         fake.set_monitors(monitors("1"));
-        let (_, thread, rx) = start(&fake);
+        let (_commands, thread, rx) = start(&fake);
         until(&rx, |e| matches!(e, BridgeEvent::Snapshot(_)));
         // GlazeWM announces its exit and closes while `query monitors` is outstanding.
         fake.script_request("query monitors", vec![json!({"eventType": "application_exiting"})], true);
