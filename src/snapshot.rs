@@ -93,6 +93,24 @@ impl Snapshot {
     }
 }
 
+impl Snapshot {
+    /// The monitors holding a window that `previous` had under a different workspace: a move.
+    pub fn moved_monitors(&self, previous: &Snapshot) -> Vec<&Monitor> {
+        let old: std::collections::HashMap<u64, &str> = previous
+            .monitors
+            .iter()
+            .flat_map(|m| &m.workspaces)
+            .flat_map(|w| w.windows.iter().map(move |win| (win.handle, w.name.as_str())))
+            .collect();
+        self.monitors
+            .iter()
+            .filter(|m| {
+                m.workspaces.iter().any(|w| w.windows.iter().any(|win| old.get(&win.handle).is_some_and(|&n| n != w.name)))
+            })
+            .collect()
+    }
+}
+
 impl Monitor {
     /// Whether a focused window on this monitor covers all of it (fullscreen games, video).
     pub fn is_covered(&self) -> bool {
@@ -218,6 +236,25 @@ mod tests {
         assert_eq!(two_monitors("3").switched_monitor(&two_monitors("1")).map(|m| m.id.as_str()), Some("m2"));
         assert_eq!(two_monitors("1").switched_monitor(&two_monitors("1")), None);
         assert_eq!(two_monitors("1").switched_monitor(&Snapshot::default()).map(|m| m.id.as_str()), Some("m1"));
+    }
+
+    #[test]
+    fn a_move_is_a_managed_window_on_a_different_workspace() {
+        let with = |on1: Vec<Value>, on3: Vec<Value>| {
+            Snapshot::from_monitors(
+                &json!([
+                    monitor("m1", "D1", (0, 0, 1920, 1080), true, vec![workspace("1", true, true, on1), workspace("2", false, false, vec![])]),
+                    monitor("m2", "D2", (1920, 0, 1920, 1080), false, vec![workspace("3", false, true, on3)]),
+                ]),
+                false,
+            )
+        };
+        let ids = |s: &Snapshot, p: &Snapshot| s.moved_monitors(p).iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let before = with(vec![window(7, "chrome", "T", true)], vec![]);
+        assert_eq!(ids(&with(vec![], vec![window(7, "chrome", "T", true)]), &before), ["m2"]);
+        assert!(ids(&before, &before).is_empty());
+        assert!(ids(&with(vec![], vec![]), &before).is_empty(), "closed, not moved");
+        assert!(ids(&before, &with(vec![], vec![])).is_empty(), "new, not moved");
     }
 
     #[test]

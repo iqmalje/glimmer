@@ -173,6 +173,41 @@ fn a_switch_on_one_of_two_monitors_shows_only_that_monitors_hud() {
 }
 
 #[test]
+fn sending_a_window_to_another_monitor_shows_the_destination_hud_with_its_icon() {
+    let fake = FakeGlazeWm::start();
+    let (left, right) = (["1", "2"], ["6", "7"]);
+    let before = [("1", 41, "chrome", true)];
+    fake.set_monitors(vec![screen("A", 0, &left, "1", true, &before), screen("B", 1920, &right, "6", false, &[])]);
+    let mut ui = Ui::start(&fake, "");
+    let (mut a, mut b) = (ui.hud("A"), ui.hud("B"));
+
+    let after = [("7", 41, "chrome", true)];
+    let monitors = vec![screen("A", 0, &left, "1", true, &[]), screen("B", 1920, &right, "6", false, &after)];
+    publish(&fake, &mut ui, monitors, "focus_changed", |s| s.monitors[1].workspaces[1].windows.len() == 1);
+    run(&mut a, 0.3);
+    run(&mut b, 0.3);
+    assert!(visible(&a, "hud").is_none(), "the source monitor stays quiet");
+    assert!(visible(&b, "hud").is_some());
+    assert!(visible(&b, "icon:7:chrome").is_some());
+}
+
+#[test]
+fn a_switch_and_a_move_in_one_snapshot_show_both_monitors() {
+    let fake = FakeGlazeWm::start();
+    let (left, right) = (["1", "2"], ["6", "7"]);
+    fake.set_monitors(vec![screen("A", 0, &left, "1", true, &[]), screen("B", 1920, &right, "6", false, &[("6", 41, "chrome", false)])]);
+    let mut ui = Ui::start(&fake, "");
+    let (mut a, mut b) = (ui.hud("A"), ui.hud("B"));
+
+    let monitors = vec![screen("A", 0, &left, "2", true, &[]), screen("B", 1920, &right, "6", false, &[("7", 41, "chrome", false)])];
+    publish(&fake, &mut ui, monitors, "workspace_activated", focused("2"));
+    run(&mut a, 0.3);
+    run(&mut b, 0.3);
+    assert!(visible(&a, "hud").is_some());
+    assert!(visible(&b, "hud").is_some());
+}
+
+#[test]
 fn a_switch_with_the_hud_off_shows_nothing() {
     let fake = FakeGlazeWm::start();
     fake.set_monitors(vec![screen("A", 0, &ONE, "1", true, &[])]);

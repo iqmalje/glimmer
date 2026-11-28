@@ -185,9 +185,16 @@ impl Core {
         if let Some(label) = label.filter(|_| changed) {
             effects.push(Effect::Tray(TrayView { tooltip: format!("Workspace {label}"), label }));
         }
-        let switched = self.snapshot.as_ref().and_then(|previous| snapshot.switched_monitor(previous));
-        if let Some(monitor) = switched.filter(|m| self.settings.hud_enabled && !m.is_covered()) {
-            effects.push(Effect::Hud { monitor: monitor.clone(), position: self.settings.hud_position });
+        if let Some(previous) = self.snapshot.as_ref().filter(|_| self.settings.hud_enabled) {
+            let mut affected = snapshot.switched_monitor(previous).into_iter().collect::<Vec<_>>();
+            for m in snapshot.moved_monitors(previous) {
+                if !affected.iter().any(|a| a.id == m.id) {
+                    affected.push(m);
+                }
+            }
+            for monitor in affected.into_iter().filter(|m| !m.is_covered()) {
+                effects.push(Effect::Hud { monitor: monitor.clone(), position: self.settings.hud_position });
+            }
         }
         self.snapshot = Some(snapshot);
         self.updated_at = Some(now);

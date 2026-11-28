@@ -103,7 +103,7 @@ fn a_window_move_on_the_focused_workspace_reaches_the_core() {
         s.monitors[0].workspaces.iter().any(|w| w.name == name && w.windows.iter().any(|w| w.handle == 7))
     };
     assert!(ui.snapshot(|s| window_on(s, "3")));
-    assert_eq!(ui.effects.len(), 1, "focus stayed, so the tray is untouched");
+    assert_eq!(ui.effects.len(), 2, "focus stayed, so only the HUD joins the first tray update");
 }
 
 #[test]
