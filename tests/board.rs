@@ -105,7 +105,10 @@ fn dragging_apps_saves_rules_outside_the_block_untouched_and_reloads() {
     f.drag("app:code", "workspace:2");
     f.click("save");
     assert!(f.pump(|rt| rt.state.board_ui.status == board::Status::Saved));
-    assert!(f.has("save-ok"));
+    assert_eq!(
+        f.text_of("save-ok").as_deref(),
+        Some("Saved and reloaded. Open windows of assigned apps may move.")
+    );
     assert!(f.fake.frames().contains(&RELOAD.to_string()));
     let saved = fs::read_to_string(&f.config).unwrap();
     assert!(saved.starts_with(HAND) && saved.ends_with(AFTER));

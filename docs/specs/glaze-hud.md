@@ -10,7 +10,7 @@ glaze-hud is a small Windows app that runs beside GlazeWM and replaces Zebar. Gl
 
 - A **tray icon** shows the focused workspace's name. Left click opens the **tray popup**: every monitor's workspaces with their app icons. Clicking one switches to it. Right click opens the **tray menu** with settings and actions.
 - The **HUD** pops up on the monitor that changed when I switch workspaces or send a window to another workspace. It's a capsule showing that monitor's workspaces with app icons and a marker on the one I'm on, then it fades out. It never takes focus and clicks pass through it.
-- The **board** lets me assign apps to workspaces. Saving writes GlazeWM window rules, so those apps open on their workspace from then on.
+- The **board** lets me assign apps to workspaces. Saving writes GlazeWM window rules and immediately reloads GlazeWM. The rules send new windows to their assigned workspaces, and the reload can also move open windows of assigned apps.
 
 It only watches GlazeWM and sends it commands. It never moves windows itself.
 
@@ -24,7 +24,7 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
 6. As a GlazeWM user, I want the HUD never to steal focus or block clicks, so that it never gets in the way of typing or clicking.
 7. As a GlazeWM user, I want tray menu items to turn the HUD on or off, put it at the top or bottom of the screen, pause or resume tiling, reload GlazeWM's config, open the board, and quit, with my choices remembered across restarts, so that I can control it without editing files.
 8. As a GlazeWM user, I want a board that shows my running apps with their icons and lets me assign each to a workspace, so that I can set up default workspaces visually.
-9. As a GlazeWM user, I want saving the board to write GlazeWM window rules and reload GlazeWM, without touching anything else in my config, so that new windows of those apps open on their workspaces and my hand-written config is safe.
+9. As a GlazeWM user, I want saving the board to write GlazeWM window rules and reload GlazeWM, without touching anything else in my config, so that open and future windows of those apps go to their assigned workspaces and my hand-written config is safe.
 10. As a GlazeWM user, I want glaze-hud to keep working when GlazeWM restarts or isn't running yet, and to quit when GlazeWM exits, so that I never have to babysit it.
 
 ## Implementation Decisions
@@ -76,11 +76,11 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
 - glaze-hud owns only the lines between two marker comments (`# glaze-hud:begin` and `# glaze-hud:end`) inside the top-level `window_rules` list. If the markers are missing, they go at the end of that list, and the list is created if it doesn't exist.
 - Each assignment becomes one rule: match the window process exactly, run `move --workspace <name>`, on `manage`. One app has at most one assignment.
 - The writer is text-based: every byte outside the managed block survives, comments included. Reading parses only the managed block back into assignments. A malformed block is reported as an error, never overwritten silently.
-- Saving: back up the current file once as `config.yaml.glaze-hud.bak` (overwritten on each save), write atomically (temp file then rename), then send `wm-reload-config`. If GlazeWM's reply has `success: false`, restore the backup, reload again, and show the error on the board.
+- On save, back up the current file once as `config.yaml.glaze-hud.bak` (overwritten on each save), write atomically (temp file then rename), then immediately send `wm-reload-config`. GlazeWM reapplies `manage` rules to open managed windows, so the reload can move windows of assigned apps to their workspaces. If GlazeWM's reply has `success: false`, restore the backup, reload again, and show the error on the board. [GlazeWM reload implementation](https://github.com/glzr-io/glazewm/blob/v3.9.1/packages/wm/src/commands/general/reload_config.rs#L20-L27)
 
 **Board**
 - An ordinary Rune window, opened from the tray menu and closable. It lists running apps (unique process names from the snapshot, with icons) and the workspaces GlazeWM knows. Assigning means dragging an app onto a workspace, or picking a workspace from the app's menu. "None" clears an assignment.
-- It opens showing the assignments already in the managed block, including apps not running now. Save writes them as above. It shows success, or the error with the file left as it was.
+- It opens showing the assignments already in the managed block, including apps not running now. Save writes them as above. The save confirmation notes that open windows of assigned apps may move. If saving fails, the board shows the error.
 
 ## Testing Decisions
 
@@ -106,7 +106,6 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
 
 ## Out of Scope
 
-- Moving windows that are already open when the board saves ("arrange now"). Rules apply to newly managed windows only.
 - HUD on layout or tiling-direction toggles, on focus changes within a workspace, and on window open or close.
 - Automatic workspace suggestions by app category, Spaceman's "layouts" HUD style, and custom workspace ordering.
 - A full settings window beyond the tray menu, launch-at-login (GlazeWM's `startup_commands` launches it), an updater, an installer.

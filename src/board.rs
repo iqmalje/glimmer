@@ -190,7 +190,14 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
             }),
     );
     match &state.board_ui.status {
-        Status::Saved => head = head.child(text("Saved").key("save-ok").color(t.text)),
+        Status::Saved => {
+            head = head.child(
+                text("Saved and reloaded. Open windows of assigned apps may move.")
+                    .key("save-ok")
+                    .font(type_::BODY)
+                    .color(t.text),
+            );
+        }
         Status::Failed(e) => head = head.child(text(e.clone()).key("save-error").color(t.text)),
         _ => {}
     }
