@@ -10,6 +10,10 @@ publish = false
 # Turns on the spec's acceptance scenarios (tests/acceptance.rs). Off for the per-task verify.
 acceptance = []
 
+[[test]]
+name = "acceptance"
+required-features = ["acceptance"]
+
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
 anyhow = "1"
