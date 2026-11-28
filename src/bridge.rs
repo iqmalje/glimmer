@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -39,6 +40,8 @@ const MAX_BACKOFF: Duration = Duration::from_secs(2);
 pub enum BridgeEvent {
     /// A fresh picture of GlazeWM, after connecting or after an event.
     Snapshot(Snapshot),
+    /// The actual file loaded by GlazeWM, from `user_config_changed`.
+    UserConfigChanged(PathBuf),
     /// GlazeWM is exiting (`application_exiting`); the bridge has stopped.
     Exiting,
 }
@@ -86,7 +89,14 @@ fn session(url: &str, sink: &mut impl FnMut(BridgeEvent), backoff: &mut Duration
                 return Ok(());
             }
             "pause_changed" => snapshot.paused = conn.paused()?,
-            _ => snapshot = Snapshot::from_monitors(&conn.ask("query monitors")?["monitors"], snapshot.paused),
+            kind => {
+                if kind == "user_config_changed"
+                    && let Some(path) = event["configPath"].as_str()
+                {
+                    sink(BridgeEvent::UserConfigChanged(PathBuf::from(path)));
+                }
+                snapshot = Snapshot::from_monitors(&conn.ask("query monitors")?["monitors"], snapshot.paused);
+            }
         }
         sink(BridgeEvent::Snapshot(snapshot.clone()));
     }

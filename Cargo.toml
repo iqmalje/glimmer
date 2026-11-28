@@ -13,6 +13,11 @@ acceptance = []
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"
+tempfile = "3"
+tree-sitter = "0.26"
+tree-sitter-yaml = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tungstenite = "0.26"

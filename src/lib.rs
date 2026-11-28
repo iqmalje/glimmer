@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod core;
 pub mod fake_glazewm;
 pub mod icons;
+pub mod rules;
 pub mod snapshot;
 pub mod tray;
 

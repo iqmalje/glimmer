@@ -2,9 +2,11 @@
 //!
 //! Time is injected: every input carries `now`, the caller's clock reading, so tests can drive it.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::bridge::BridgeEvent;
+use crate::rules::RulesFile;
 use crate::snapshot::Snapshot;
 
 /// What the tray icon shows.
@@ -30,6 +32,7 @@ pub enum Effect {
 pub struct Core {
     snapshot: Option<Snapshot>,
     updated_at: Option<Duration>,
+    loaded_config_path: Option<PathBuf>,
 }
 
 impl Core {
@@ -37,6 +40,10 @@ impl Core {
     pub fn apply(&mut self, event: BridgeEvent, now: Duration) -> Vec<Effect> {
         let snapshot = match event {
             BridgeEvent::Exiting => return vec![Effect::Quit],
+            BridgeEvent::UserConfigChanged(path) => {
+                self.loaded_config_path = Some(path);
+                return vec![];
+            }
             BridgeEvent::Snapshot(s) => s,
         };
         let focused = |s: &Snapshot| s.focused_workspace().map(|w| w.label().to_string());
@@ -49,6 +56,14 @@ impl Core {
                 vec![Effect::Tray(TrayView { tooltip: format!("Workspace {label}"), label })]
             }
             _ => vec![],
+        }
+    }
+
+    /// Select the rules file using GlazeWM's latest reported path or the startup environment.
+    pub fn rules_file(&self) -> anyhow::Result<RulesFile> {
+        match &self.loaded_config_path {
+            Some(path) => Ok(RulesFile::new(path.clone())),
+            None => RulesFile::from_env(),
         }
     }
 
