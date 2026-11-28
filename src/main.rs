@@ -1,5 +1,8 @@
 //! glaze-hud entry point: sets up logging, keeps one instance, and runs the app from the library.
 
+// A GUI-subsystem executable: launched from GlazeWM or a shell, no console window opens.
+#![windows_subsystem = "windows"]
+
 use glaze_hud::settings::Settings;
 use glaze_hud::{Core, State, bridge, tray, tray_popup};
 

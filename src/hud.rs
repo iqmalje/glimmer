@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use rune::raw_window_handle::RawWindowHandle;
@@ -51,8 +51,8 @@ pub struct HudFeed(Arc<Mutex<Feed>>);
 struct Feed {
     /// How many times the HUD was told to show.
     shows: u64,
-    /// The latest monitor and position to show.
-    latest: Option<(Monitor, HudPosition)>,
+    /// The latest monitor and position to show, and when it was told to.
+    latest: Option<(Monitor, HudPosition, Instant)>,
     /// Wakes the HUD's window, once it runs.
     waker: Option<Waker>,
 }
@@ -63,17 +63,18 @@ impl HudFeed {
         let waker = {
             let mut feed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             feed.shows += 1;
-            feed.latest = Some((monitor, position));
+            feed.latest = Some((monitor, position, Instant::now()));
             feed.waker.clone()
         };
         waker.iter().for_each(|wake| wake());
     }
 
-    /// The latest show, when there was one after the `seen`th.
-    fn since(&self, seen: u64) -> Option<(u64, Monitor, HudPosition)> {
+    /// The latest show and its age in seconds, when there was one after the `seen`th. The age
+    /// keeps an overlay opened again for a changed monitor from replaying an expired show.
+    fn since(&self, seen: u64) -> Option<(u64, Monitor, HudPosition, f64)> {
         let feed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (monitor, position) = feed.latest.clone().filter(|_| feed.shows != seen)?;
-        Some((feed.shows, monitor, position))
+        let (monitor, position, at) = feed.latest.clone().filter(|_| feed.shows != seen)?;
+        Some((feed.shows, monitor, position, at.elapsed().as_secs_f64()))
     }
 }
 
@@ -86,8 +87,11 @@ pub struct Huds {
     overlays: Option<HashMap<String, Overlay>>,
 }
 
-/// An open overlay: the monitor rectangle it was opened for, and its window.
-type Overlay = ((i64, i64, i64, i64), WindowHandle);
+/// What an overlay was opened for: its monitor's rectangle, and its display's work area and scale.
+type Fit = ((i64, i64, i64, i64), ((i32, i32), (u32, u32)), f64);
+
+/// An open overlay: what it was opened for, and its window.
+type Overlay = (Fit, WindowHandle);
 
 impl Huds {
     /// HUDs that open an overlay window per monitor.
@@ -105,31 +109,37 @@ impl Huds {
         self.feed(&monitor.id).show(monitor, position);
     }
 
-    /// Opens an overlay for each of `snapshot`'s monitors that lacks one, and closes those whose
-    /// monitor is gone or has moved. Does nothing when headless.
+    /// Opens an overlay for each of `snapshot`'s monitors that lacks one, and reopens or closes
+    /// those whose monitor is gone or whose display changed. Does nothing when headless.
     pub fn sync(&mut self, snapshot: &Snapshot) {
         let Some(overlays) = &mut self.overlays else { return };
-        overlays.retain(|id, (rect, window)| {
-            let keep = snapshot.monitors.iter().any(|m| m.id == *id && m.rect == *rect);
+        // Read each time: moving the taskbar changes a work area under an unchanged monitor.
+        let displays = rune::displays();
+        overlays.retain(|id, (opened_for, window)| {
+            let keep = snapshot.monitors.iter().any(|m| m.id == *id && fit(m, &displays).is_some_and(|(f, _)| f == *opened_for));
             if !keep {
                 window.close();
             }
             keep
         });
-        let missing: Vec<_> = snapshot.monitors.iter().filter(|m| !overlays.contains_key(&m.id)).collect();
-        if missing.is_empty() {
-            return;
-        }
-        let displays = rune::displays();
-        for monitor in missing {
-            let Some(display) = display_for(monitor, &displays) else {
+        for monitor in &snapshot.monitors {
+            if overlays.contains_key(&monitor.id) {
+                continue;
+            }
+            let Some((opened_for, display)) = fit(monitor, &displays) else {
                 tracing::warn!("no display matches GlazeWM monitor {} at {:?}", monitor.id, monitor.rect);
                 continue;
             };
             let feed = self.feeds.entry(monitor.id.clone()).or_default().clone();
-            overlays.insert(monitor.id.clone(), (monitor.rect, open_overlay(&monitor.id, display, feed)));
+            overlays.insert(monitor.id.clone(), (opened_for, rune::open_window(overlay(&monitor.id, display, feed))));
         }
     }
+}
+
+/// What an overlay for `monitor` would be opened for now, and the display it would cover.
+fn fit<'a>(monitor: &Monitor, displays: &'a [Display]) -> Option<(Fit, &'a Display)> {
+    let display = display_for(monitor, displays)?;
+    Some(((monitor.rect, display.work_area(), display.scale), display))
 }
 
 /// The Rune display with `monitor`'s physical rectangle.
@@ -141,9 +151,9 @@ pub fn display_for<'a>(monitor: &Monitor, displays: &'a [Display]) -> Option<&'a
     })
 }
 
-/// Opens a transparent, click-through, never-activated overlay covering `display`, kept out of
-/// the taskbar and Alt-Tab, showing `feed`.
-fn open_overlay(monitor_id: &str, display: &Display, feed: HudFeed) -> WindowHandle {
+/// The spec of a transparent, click-through, never-activated overlay covering `display`, kept
+/// out of the taskbar and Alt-Tab, showing `feed`.
+pub fn overlay(monitor_id: &str, display: &Display, feed: HudFeed) -> WindowSpec<Hud> {
     let ((_, work_y), (_, work_h)) = display.work_area();
     let (top, height) = (display.position.1, display.size.1 as i32);
     let scale = display.scale.max(1.0) as f32;
@@ -153,20 +163,32 @@ fn open_overlay(monitor_id: &str, display: &Display, feed: HudFeed) -> WindowHan
     let (at, px) = (display.position, display.size);
     tracing::debug!("HUD overlay for monitor {monitor_id} at {at:?}, {px:?} px, insets {insets:?} pt");
     let id = monitor_id.to_string();
-    let spec = WindowSpec::from_app(format!("hud:{monitor_id}"), app(feed, insets))
+    WindowSpec::from_app(format!("hud:{monitor_id}"), app(feed, insets))
         .configured_options(options)
         .on_created(move |window| {
-            let hwnd = window.with_raw_handle(|h| match h.as_raw() {
-                RawWindowHandle::Win32(w) => Some(HWND(w.hwnd.get() as *mut _)),
-                _ => None,
-            });
-            match hwnd.ok().flatten().map(compose_layered) {
-                Some(Ok(())) => tracing::debug!("HUD overlay for monitor {id} created, layered and composed"),
-                Some(Err(e)) => tracing::warn!("HUD overlay for monitor {id} stays invisible: {e:#}"),
-                None => tracing::warn!("HUD overlay for monitor {id} has no Win32 window"),
-            }
-        });
-    rune::open_window(spec)
+            compose_overlay(&id, &window);
+        })
+}
+
+/// Composes a newly created overlay (see `compose_layered`), logging how that went, and returns
+/// its Win32 window when it worked.
+pub fn compose_overlay(monitor_id: &str, window: &WindowHandle) -> Option<HWND> {
+    let hwnd = window.with_raw_handle(|h| match h.as_raw() {
+        RawWindowHandle::Win32(w) => Some(HWND(w.hwnd.get() as *mut _)),
+        _ => None,
+    });
+    let Some(hwnd) = hwnd.ok().flatten() else {
+        tracing::warn!("HUD overlay for monitor {monitor_id} has no Win32 window");
+        return None;
+    };
+    match compose_layered(hwnd) {
+        Ok(()) => tracing::debug!("HUD overlay for monitor {monitor_id} created, layered and composed"),
+        Err(e) => {
+            tracing::warn!("HUD overlay for monitor {monitor_id} stays invisible: {e:#}");
+            return None;
+        }
+    }
+    Some(hwnd)
 }
 
 /// Gives `hwnd` opaque layered attributes so Windows composes it.
@@ -194,7 +216,7 @@ pub struct Hud {
     monitor: Option<Monitor>,
     /// Where the capsule sits.
     position: HudPosition,
-    /// The frame clock at the latest show, while the capsule is up.
+    /// The frame clock reading when the latest show was told, while the capsule is up.
     shown_at: Option<f64>,
     /// The marker's cell position when its slide started, and when that was.
     slide: (f32, f64),
@@ -260,7 +282,7 @@ fn setup(hud: &mut Hud, waker: Waker) {
 fn poll(hud: &mut Hud, t: f64, tx: &mut Tx) -> bool {
     hud.now = t;
     let shown = hud.feed.since(hud.seen);
-    if let Some((seen, monitor, position)) = shown.clone() {
+    if let Some((seen, monitor, position, age)) = shown.clone() {
         let from = if hud.monitor.is_some() { hud.marker(t) } else { displayed(&monitor) };
         for window in monitor.workspaces.iter().flat_map(|w| &w.windows) {
             if !hud.pixels.contains_key(&window.process_name) {
@@ -274,7 +296,7 @@ fn poll(hud: &mut Hud, t: f64, tx: &mut Tx) -> bool {
         tracing::debug!("HUD shows on monitor {} at {position:?}: workspace {shown:?}", monitor.id);
         (hud.seen, hud.position, hud.slide) = (seen, position, (from, t));
         hud.monitor = Some(monitor);
-        hud.shown_at = Some(t);
+        hud.shown_at = Some(t - age);
     }
     match hud.shown_at {
         Some(at) if t - at < VISIBLE + FADE => {
@@ -417,18 +439,37 @@ mod tests {
             CreateWindowExW, DestroyWindow, GetLayeredWindowAttributes, LAYERED_WINDOW_ATTRIBUTES_FLAGS, WS_EX_TRANSPARENT, WS_POPUP,
         };
         // What winit makes of a click-through overlay: layered, never shown, no attributes.
+        // SAFETY: a system window class and no parent; the window is destroyed below.
         let hwnd = unsafe {
             CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, windows::core::w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None)
         }
         .unwrap();
         let attributes = || {
             let (mut alpha, mut flags) = (0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+            // SAFETY: `alpha` and `flags` outlive the call on the live `hwnd`.
             unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }.ok().map(|_| (alpha, flags))
         };
         assert_eq!(attributes(), None, "Windows composes no layered window in this state");
         compose_layered(hwnd).unwrap();
         assert_eq!(attributes(), Some((255, LWA_ALPHA)));
+        // SAFETY: `hwnd` was created above on this thread and is not used afterwards.
         unsafe { DestroyWindow(hwnd) }.unwrap();
+    }
+
+    #[test]
+    fn an_overlay_opened_again_does_not_replay_an_expired_show() {
+        let feed = HudFeed::default();
+        feed.show(screen("2", &[]), HudPosition::Bottom);
+        // The monitor changed long after the show, so its overlay opens again on a stale feed.
+        if let Some(latest) = feed.0.lock().unwrap().latest.as_mut() {
+            latest.2 = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        }
+        let mut rt = runtime(&feed);
+        rt.frame(0.05);
+        assert!(rect(&rt, "hud").is_none());
+        feed.show(screen("1", &[]), HudPosition::Bottom);
+        rt.frame(0.05);
+        assert!(rect(&rt, "hud").is_some(), "a new show still shows");
     }
 
     #[test]

@@ -14,6 +14,11 @@ acceptance = []
 name = "acceptance"
 required-features = ["acceptance"]
 
+# Real tray icon and overlay windows need Rune's event loop on the main thread, so no harness.
+[[test]]
+name = "native_smoke"
+harness = false
+
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "86df731b7171f52c9918f288784dda6ed0327289" }
 anyhow = "1"
