@@ -63,15 +63,21 @@ pub fn menu_items(state: &MenuState) -> Vec<TrayItem> {
 }
 
 /// Creates the tray icon with its menu, showing a placeholder until the first snapshot arrives.
-/// `on_menu` runs on the tray's thread for each picked item.
-pub fn create(state: &MenuState, on_menu: impl Fn(MenuAction) + Send + Sync + 'static) -> Result<Tray> {
+/// `on_click` runs on a left click and `on_menu` on each picked item, both on the tray's thread.
+pub fn create(
+    state: &MenuState,
+    on_click: impl Fn() + Send + Sync + 'static,
+    on_menu: impl Fn(MenuAction) + Send + Sync + 'static,
+) -> Result<Tray> {
     let icon = TrayIcon::rgba(TILE, TILE, tile("-"));
     let spec = TraySpec::new("dev.glaze-hud", "glaze-hud", icon)
         .tooltip("glaze-hud: connecting to GlazeWM")
         .menu(menu_items(state));
     Tray::new(spec, move |event| {
-        if let TrayEvent::Menu(id) = event {
-            MenuAction::from_id(&id).iter().for_each(|&a| on_menu(a));
+        match event {
+            TrayEvent::Activate { .. } => on_click(),
+            TrayEvent::Menu(id) => MenuAction::from_id(&id).iter().for_each(|&a| on_menu(a)),
+            _ => {}
         }
     })
     .map_err(|e| anyhow!("create tray icon: {e}"))

@@ -3,6 +3,7 @@
 //! The spec (`docs/specs/glaze-hud.md`) describes what this becomes. Everything testable lives in
 //! this library so `tests/` can drive it; `main.rs` only launches it.
 
+pub mod board;
 pub mod bridge;
 pub mod core;
 pub mod fake_glazewm;
@@ -12,14 +13,15 @@ pub mod rules;
 pub mod settings;
 pub mod snapshot;
 pub mod tray;
+pub mod tray_popup;
 
+use std::cell::RefCell;
 use std::time::Instant;
 
 pub use crate::bridge::BridgeEvent;
 pub use crate::core::{Core, Effect, MenuState, TrayView};
 
-use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, Tray, Tx, WindowHandle, col, text};
+use rune::{AppHandle, AppSpec, Tray, Tx, WindowHandle};
 
 /// The app's UI-thread state: the core that views read and send actions through.
 pub struct State {
@@ -27,10 +29,18 @@ pub struct State {
     pub core: Core,
     /// The tray icon, absent in headless tests.
     pub tray: Option<Tray>,
+    /// Whether the tray popup is showing.
+    pub popup_open: bool,
+    /// App icons for the popup, cached by process name.
+    pub icons: RefCell<icons::Icons>,
     /// Opens the board window; absent in headless tests.
     pub board: Option<WindowHandle>,
     /// Every monitor's HUD; headless unless the app sets `Huds::native`.
     pub huds: hud::Huds,
+    /// The board window's editable state.
+    pub board_ui: board::Board,
+    /// The board window's app handle, which mirrors this state's bridge events.
+    pub board_app: Option<AppHandle<State>>,
     /// The clock `Core::apply` reads, started with the app.
     clock: Instant,
 }
@@ -38,11 +48,19 @@ pub struct State {
 impl State {
     /// State around `core`, showing effects on `tray`.
     pub fn new(core: Core, tray: Option<Tray>) -> Self {
-        Self { core, tray, board: None, huds: hud::Huds::default(), clock: Instant::now() }
+        Self { core, tray, popup_open: false, icons: RefCell::new(icons::Icons::new(32)), board: None, huds: hud::Huds::default(), board_ui: board::Board::default(), board_app: None, clock: Instant::now() }
     }
 
     /// Applies one bridge event to the core on the UI thread and carries out its effects.
     pub fn apply(&mut self, event: BridgeEvent, tx: &mut Tx) {
+        if let Some(board) = &self.board_app {
+            let (event, bridge, me) = (event.clone(), self.core.clone_bridge(), board.clone());
+            board.update(move |s: &mut State, tx| {
+                s.core.bridge_from(&bridge);
+                s.board_ui.handle.get_or_insert(me);
+                s.apply(event, tx);
+            });
+        }
         let effects = self.core.apply(event, self.clock.elapsed());
         self.run(effects, tx);
     }
@@ -60,7 +78,10 @@ impl State {
             match effect {
                 Effect::Tray(view) => self.tray.iter().for_each(|t| tray::show(t, &view)),
                 Effect::Quit => tx.quit(),
-                Effect::OpenBoard => self.board.iter().for_each(|b| b.open()),
+                Effect::OpenBoard => {
+                    self.board_app.iter().for_each(|b| b.update(|s: &mut State, _| s.reset_board()));
+                    self.board.iter().for_each(|b| b.open());
+                }
                 Effect::Hud { monitor, position } => self.huds.show(monitor, position),
             }
         }
@@ -79,26 +100,9 @@ impl Default for State {
     }
 }
 
-/// Placeholder view proving Rune builds and renders on this machine.
-pub fn view(_: &State, _: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
-    col()
-        .w_full()
-        .h_full()
-        .center()
-        .fill(t.bg)
-        .child(text("glaze-hud").key("title").font(type_::TITLE).color(t.text))
-}
-
-/// The board window's placeholder view, until the board lands.
-pub fn board_view(_: &State, _: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
-    col().w_full().h_full().center().fill(t.bg).child(text("Default apps").key("board-title").font(type_::TITLE).color(t.text))
-}
-
 /// Builds the app's window spec.
 pub fn app_spec() -> AppSpec<State> {
-    AppSpec::new("glaze-hud", (320.0, 200.0), State::default, view)
+    AppSpec::new("glaze-hud", tray_popup::SIZE, State::default, tray_popup::view)
 }
 
 /// Connects to GlazeWM at `url` and returns the core for the UI thread to own. `deliver` gets every
@@ -107,23 +111,4 @@ pub fn app_spec() -> AppSpec<State> {
 pub fn start(url: String, deliver: impl FnMut(BridgeEvent) + Send + 'static) -> anyhow::Result<Core> {
     let (commands, _thread) = bridge::spawn(url, deliver)?;
     Ok(Core::new(commands))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
-
-    #[test]
-    fn placeholder_view_renders_headless() {
-        let env = Env { system_dark: true, scale: 1.0 };
-        let mut rt = Runtime::new(State::default(), view, (320.0, 200.0), env);
-        rt.frame(0.0);
-        let title = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("title"))
-            .and_then(|e| e.text);
-        assert_eq!(title.as_deref(), Some("glaze-hud"));
-    }
 }
