@@ -235,7 +235,10 @@ mod popup {
         assert!(width < 300.0 && height < 300.0, "{width}x{height}");
 
         let (focused, other) = (element(&rt, "workspace:Gaming").fill, element(&rt, "workspace:Main").fill);
-        assert!(focused.a == 1.0 && focused != other, "focused {focused:?}, other {other:?}");
+        assert!(focused.a > other.a, "focused {focused:?}, other {other:?}");
+        let marker = element(&rt, "tray-marker:Gaming");
+        assert_eq!(marker.fill.hex(), "#60aaffff");
+        assert!(rt.find("tray-marker:Main").is_none());
 
         let label = element(&rt, "workspace-label:Gaming");
         let icon = element(&rt, "icon:Gaming:steam");
@@ -288,4 +291,39 @@ fn reload_sends_wm_reload_config() {
     assert!(ui.snapshot(|_| true));
     ui.core.menu_action(MenuAction::ReloadConfig);
     assert!(fake.wait_for_frame("command wm-reload-config"));
+}
+
+
+/// Focus changes send the tray a legible badge label and preserve the display name in the tooltip.
+#[test]
+fn tray_badge_uses_short_names_or_the_workspace_number() {
+    let fake = FakeGlazeWm::start();
+    let named = |focused| {
+        let mut monitors = one_monitor(focused);
+        monitors[0]["children"][0]["displayName"] = json!("Dev");
+        monitors[0]["children"][1]["displayName"] = json!("A very long workspace name");
+        monitors[0]["children"][2]["displayName"] = json!("WD");
+        monitors[0]["children"][3]["displayName"] = json!("WD");
+        monitors
+    };
+    fake.set_monitors(named("3"));
+    let mut ui = Ui::start(&fake);
+    for (count, (name, tooltip, label)) in [
+        ("3", "Workspace WD", "WD"),
+        ("4", "Workspace WD", "WD"),
+        ("2", "Workspace A very long workspace name", "2"),
+        ("1", "Workspace Dev", "1"),
+    ].into_iter().enumerate() {
+        fake.set_monitors(named(name));
+        fake.push_event(json!({"eventType": "focus_changed"}));
+        assert!(ui.snapshot(|s| s.focused_workspace().is_some_and(|w| w.name == name)));
+        assert!(ui.tooltip(tooltip));
+        assert_eq!(ui.effects.iter().filter(|e| matches!(e, Effect::Tray(_))).count(), count + 1);
+        let view = ui.effects.iter().rev().find_map(|effect| match effect {
+            Effect::Tray(view) => Some(view),
+            _ => None,
+        }).unwrap();
+        assert_eq!(view.label, label);
+        assert_ne!(glaze_hud::tray::tile(label), glaze_hud::tray::tile("-"));
+    }
 }

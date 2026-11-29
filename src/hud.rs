@@ -2,19 +2,17 @@
 //! a few app icons each and a marker on the displayed one, for a moment after each workspace
 //! switch there.
 //!
-//! Look and motion after Spaceman's HUD (github.com/anomalyco/spaceman, MIT, `agent/src/hud.rs`):
-//! a dark rounded capsule, a soft marker that slides to the new workspace, then a short fade.
+//! Motion reference: Spaceman (github.com/anomalyco/spaceman, MIT, Copyright (c) 2026 Kit Langton).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use rune::raw_window_handle::RawWindowHandle;
-use rune::tok::type_;
 use rune::{
-    AppSpec, Color, Cx, Display, El, Pixels, Tx, Waker, WindowHandle, WindowOptions, WindowSpec,
-    WindowsWindowOptions, col, el, row, text,
+    Anim, AppSpec, Color, Cx, Display, El, Pixels, Spring, Transition, Tx, Waker, WindowHandle,
+    WindowOptions, WindowSpec, WindowsWindowOptions, col, el, row,
 };
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -24,21 +22,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::icons::{self, Icons};
 use crate::settings::HudPosition;
 use crate::snapshot::{Monitor, Snapshot};
+use crate::workspace_style;
 
 /// Seconds the capsule stays fully visible after a trigger.
 pub const VISIBLE: f64 = 1.2;
-/// Seconds the capsule takes to fade out after that.
-pub const FADE: f64 = 0.25;
-/// Seconds the marker takes to slide to the new workspace.
-const SLIDE: f64 = 0.22;
-/// A workspace cell's width and height in points.
-const CELL: (f32, f32) = (84.0, 52.0);
-/// Space between cells, and around them inside the capsule.
-const GAP: f32 = 4.0;
+/// The spring for the capsule's opacity, rise and scale.
+const PRESENCE: Spring = Spring::new(0.17, 0.0);
+/// The spring for the underline when the displayed workspace changes.
+const MARKER: Spring = Spring::new(0.22, 0.0);
+/// The spring for dimming and brightening workspace groups.
+const EMPHASIS: Spring = Spring::new(0.15, 0.0);
+/// Space inside the capsule and between adjacent workspace groups.
+const GAP: f32 = 6.0;
 /// App icon side in points.
-const ICON: f32 = 18.0;
-/// App icons shown per workspace before "+N".
-const MAX_ICONS: usize = 3;
+const ICON: f32 = 13.0;
 /// Points between the capsule and the work area's edge.
 const MARGIN: f32 = 24.0;
 
@@ -51,18 +48,34 @@ pub struct HudFeed(Arc<Mutex<Feed>>);
 struct Feed {
     /// How many times the HUD was told to show.
     shows: u64,
-    /// The latest monitor and position to show, and when it was told to.
+    /// The monitor and position before the first show, while the capsule is hidden.
+    seed: Option<(Monitor, HudPosition)>,
+    /// The latest monitor and position to show, and when it was requested.
     latest: Option<(Monitor, HudPosition, Instant)>,
     /// Wakes the HUD's window, once it runs.
     waker: Option<Waker>,
 }
 
 impl HudFeed {
+    /// Starts hidden with the monitor's current workspace layout.
+    fn seeded(monitor: Monitor, position: HudPosition) -> Self {
+        Self(Arc::new(Mutex::new(Feed {
+            seed: Some((monitor, position)),
+            ..Feed::default()
+        })))
+    }
+
+    /// The layout to mount before any show has been requested.
+    fn seed(&self) -> Option<(Monitor, HudPosition)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).seed.clone()
+    }
+
     /// Shows `monitor`'s capsule at `position`, restarting its timer, and wakes the HUD's window.
     pub fn show(&self, monitor: Monitor, position: HudPosition) {
         let waker = {
             let mut feed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             feed.shows += 1;
+            feed.seed = None;
             feed.latest = Some((monitor, position, Instant::now()));
             feed.waker.clone()
         };
@@ -73,8 +86,8 @@ impl HudFeed {
     /// keeps an overlay opened again for a changed monitor from replaying an expired show.
     fn since(&self, seen: u64) -> Option<(u64, Monitor, HudPosition, f64)> {
         let feed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (monitor, position, at) = feed.latest.clone().filter(|_| feed.shows != seen)?;
-        Some((feed.shows, monitor, position, at.elapsed().as_secs_f64()))
+        let (monitor, position, at) = feed.latest.as_ref().filter(|_| feed.shows != seen)?;
+        Some((feed.shows, monitor.clone(), *position, at.elapsed().as_secs_f64()))
     }
 }
 
@@ -109,9 +122,12 @@ impl Huds {
         self.feed(&monitor.id).show(monitor, position);
     }
 
-    /// Opens an overlay for each of `snapshot`'s monitors that lacks one, and reopens or closes
-    /// those whose monitor is gone or whose display changed. Does nothing when headless.
-    pub fn sync(&mut self, snapshot: &Snapshot) {
+    /// Seeds newly seen monitors and keeps the native overlays matched to their displays.
+    pub fn sync(&mut self, snapshot: &Snapshot, position: HudPosition) {
+        for monitor in &snapshot.monitors {
+            self.feeds.entry(monitor.id.clone())
+                .or_insert_with(|| HudFeed::seeded(monitor.clone(), position));
+        }
         let Some(overlays) = &mut self.overlays else { return };
         // Read each time: moving the taskbar changes a work area under an unchanged monitor.
         let displays = rune::displays();
@@ -163,7 +179,7 @@ pub fn overlay(monitor_id: &str, display: &Display, feed: HudFeed) -> WindowSpec
     let (at, px) = (display.position, display.size);
     tracing::debug!("HUD overlay for monitor {monitor_id} at {at:?}, {px:?} px, insets {insets:?} pt");
     let id = monitor_id.to_string();
-    WindowSpec::from_app(format!("hud:{monitor_id}"), app(feed, insets))
+    WindowSpec::from_app(format!("hud:{monitor_id}"), app_with_accent(feed, insets, true))
         .configured_options(options)
         .on_created(move |window| {
             compose_overlay(&id, &window);
@@ -216,12 +232,12 @@ pub struct Hud {
     monitor: Option<Monitor>,
     /// Where the capsule sits.
     position: HudPosition,
-    /// The frame clock reading when the latest show was told, while the capsule is up.
-    shown_at: Option<f64>,
-    /// The marker's cell position when its slide started, and when that was.
-    slide: (f32, f64),
-    /// The frame clock now.
-    now: f64,
+    /// The frame clock deadline for the capsule's visible state.
+    shown_until: Option<f64>,
+    /// Whether the capsule follows the native accent when shown.
+    native_accent: bool,
+    /// The accent for the current show.
+    accent: Color,
     /// Points to keep clear at the top and bottom: the work area's edges.
     insets: (f32, f32),
     /// App icons by process name.
@@ -232,45 +248,40 @@ pub struct Hud {
 
 impl Hud {
     /// A hidden HUD showing `feed`, keeping `insets` (top, bottom) points clear.
-    fn new(feed: HudFeed, insets: (f32, f32)) -> Self {
+    fn new(feed: HudFeed, insets: (f32, f32), native_accent: bool) -> Self {
+        let (monitor, position) = feed.seed()
+            .map_or_else(Default::default, |(monitor, position)| (Some(monitor), position));
         Self {
             feed,
             seen: 0,
-            monitor: None,
-            position: HudPosition::default(),
-            shown_at: None,
-            slide: (0.0, 0.0),
-            now: 0.0,
+            monitor,
+            position,
+            shown_until: None,
+            native_accent,
+            accent: workspace_style::fallback_accent(),
             insets,
             icons: Icons::new(48),
             pixels: HashMap::new(),
         }
-    }
-
-    /// The marker's position in cells at time `t`, easing out towards the displayed workspace.
-    fn marker(&self, t: f64) -> f32 {
-        let to = self.monitor.as_ref().map_or(0.0, displayed);
-        let p = ((t - self.slide.1) / SLIDE).clamp(0.0, 1.0) as f32;
-        self.slide.0 + (to - self.slide.0) * (1.0 - (1.0 - p).powi(3))
     }
 }
 
 impl Default for Hud {
     /// A hidden HUD with a feed nobody shows.
     fn default() -> Self {
-        Self::new(HudFeed::default(), (0.0, 0.0))
+        Self::new(HudFeed::default(), (0.0, 0.0), false)
     }
 }
 
-/// The index of `monitor`'s displayed workspace.
-fn displayed(monitor: &Monitor) -> f32 {
-    monitor.workspaces.iter().position(|w| w.is_displayed).unwrap_or(0) as f32
+/// The headless HUD app for one monitor, keeping its top and bottom `insets` clear.
+pub fn app(feed: HudFeed, insets: (f32, f32)) -> rune::App<Hud> {
+    app_with_accent(feed, insets, false)
 }
 
-/// The HUD app for one monitor: shows `feed`, keeping `insets` (top, bottom) points clear.
-pub fn app(feed: HudFeed, insets: (f32, f32)) -> rune::App<Hud> {
+/// Builds the HUD runtime with the appropriate accent source.
+fn app_with_accent(feed: HudFeed, insets: (f32, f32), native_accent: bool) -> rune::App<Hud> {
     let spec = AppSpec { poll: Some(poll), setup: Some(setup), ..AppSpec::new("glaze-hud HUD", (960.0, 180.0), Hud::default, view) };
-    rune::App::new(spec).init(move || Hud::new(feed, insets))
+    rune::App::new(spec).init(move || Hud::new(feed, insets, native_accent))
 }
 
 /// Lets the feed wake this window.
@@ -280,83 +291,101 @@ fn setup(hud: &mut Hud, waker: Waker) {
 
 /// Takes new shows and runs the timer from the frame clock `t`.
 fn poll(hud: &mut Hud, t: f64, tx: &mut Tx) -> bool {
-    hud.now = t;
-    let shown = hud.feed.since(hud.seen);
-    if let Some((seen, monitor, position, age)) = shown.clone() {
-        let from = if hud.monitor.is_some() { hud.marker(t) } else { displayed(&monitor) };
-        for window in monitor.workspaces.iter().flat_map(|w| &w.windows) {
-            if !hud.pixels.contains_key(&window.process_name) {
-                let icon = hud.icons.get(window.handle as isize, &window.process_name);
-                let pixels = Pixels::new();
-                pixels.set(icon.width, icon.height, icon.rgba.clone());
-                hud.pixels.insert(window.process_name.clone(), (pixels, icon.letter));
+    let mut changed = false;
+    if let Some((seen, monitor, position, age)) = hud.feed.since(hud.seen) {
+        hud.seen = seen;
+        if age < VISIBLE {
+            for window in monitor.workspaces.iter().flat_map(|workspace| &workspace.windows) {
+                if !hud.pixels.contains_key(&window.process_name) {
+                    let icon = hud.icons.get(window.handle as isize, &window.process_name);
+                    let pixels = Pixels::new();
+                    pixels.set(icon.width, icon.height, icon.rgba.clone());
+                    hud.pixels.insert(window.process_name.clone(), (pixels, icon.letter));
+                }
             }
+            if hud.native_accent {
+                hud.accent = workspace_style::system_accent();
+            }
+            let displayed = monitor.workspaces.iter().find(|workspace| workspace.is_displayed);
+            tracing::debug!(monitor = %monitor.id, ?position, workspace = ?displayed.map(|w| w.label()), "show HUD");
+            hud.position = position;
+            hud.monitor = Some(monitor);
+            hud.shown_until = Some(t + VISIBLE - age);
+            changed = true;
         }
-        let shown = monitor.workspaces.iter().find(|w| w.is_displayed).map(|w| w.label().to_string());
-        tracing::debug!("HUD shows on monitor {} at {position:?}: workspace {shown:?}", monitor.id);
-        (hud.seen, hud.position, hud.slide) = (seen, position, (from, t));
-        hud.monitor = Some(monitor);
-        hud.shown_at = Some(t - age);
     }
-    match hud.shown_at {
-        Some(at) if t - at < VISIBLE + FADE => {
-            tx.wake_after(Duration::ZERO);
-            true
+    if let Some(deadline) = hud.shown_until {
+        if deadline > t {
+            tx.wake_after(Duration::from_secs_f64(deadline - t));
+        } else {
+            hud.shown_until = None;
+            changed = true;
         }
-        Some(_) => {
-            tracing::debug!("HUD hides on monitor {}", hud.monitor.as_ref().map_or("?", |m| m.id.as_str()));
-            hud.shown_at = None;
-            true
-        }
-        None => shown.is_some(),
     }
+    if changed {
+        tx.animated();
+    }
+    changed
 }
 
-/// The overlay's view: the capsule at the top or bottom while it is up, otherwise nothing.
-pub fn view(hud: &Hud, _: &mut Cx<Hud>) -> El {
+/// The overlay's view: the capsule springs in and out from its work area edge.
+pub fn view(hud: &Hud, cx: &mut Cx<Hud>) -> El {
     let root = col().w_full().h_full().items_center().pt(hud.insets.0 + MARGIN).pb(hud.insets.1 + MARGIN);
-    let root = match hud.position {
-        HudPosition::Top => root.justify_start(),
-        HudPosition::Bottom => root.justify_end(),
+    let (root, edge, marker_id) = match hud.position {
+        HudPosition::Top => (root.justify_start(), -6.0, "top-marker"),
+        HudPosition::Bottom => (root.justify_end(), 6.0, "bottom-marker"),
     };
-    let (Some(at), Some(monitor)) = (hud.shown_at, &hud.monitor) else { return root };
-    let opacity = 1.0 - ((hud.now - at - VISIBLE) / FADE).clamp(0.0, 1.0) as f32;
-    tracing::debug!("HUD frame on monitor {} at {:.3} s, opacity {opacity:.2}", monitor.id, hud.now - at);
-    let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let marker = el()
-        .key("marker")
-        .size(CELL.0, CELL.1)
-        .radius(12.0)
-        .fill(white.alpha(0.16))
-        .pin(Some(hud.marker(hud.now) * (CELL.0 + GAP)), Some(0.0), None, None);
-    let mut cells = row().gap(GAP);
-    for w in &monitor.workspaces {
-        let mut seen = HashSet::new();
-        let apps: Vec<_> = w.windows.iter().map(|win| win.process_name.as_str()).filter(|p| seen.insert(*p)).collect();
-        let mut icons = row().gap(3.0).items_center();
-        for process in apps.iter().take(MAX_ICONS) {
-            let key = format!("icon:{}:{process}", w.name);
-            icons = icons.child(match hud.pixels.get(*process) {
-                Some((pixels, letter)) => icons::tile(key, pixels, *letter, ICON),
-                None => el().key(key).size(ICON, ICON),
-            });
-        }
-        if apps.len() > MAX_ICONS {
-            let more = format!("+{}", apps.len() - MAX_ICONS);
-            icons = icons.child(text(more).key(format!("more:{}", w.name)).font(type_::LABEL).color(white.alpha(0.7)));
-        }
-        let label = text(w.label()).key(format!("workspace-label:{}", w.name)).font(type_::TITLE).color(white);
-        cells = cells.child(col().key(format!("workspace:{}", w.name)).size(CELL.0, CELL.1).center().gap(4.0).child(label).child(icons));
+    let Some(monitor) = &hud.monitor else { return root };
+    if monitor.workspaces.is_empty() {
+        return root;
     }
-    let capsule = el()
-        .key("hud")
-        .padding(GAP)
-        .radius(CELL.1 / 2.0 + GAP)
-        .fill(Color { r: 0.08, g: 0.08, b: 0.09, a: 0.82 })
-        .shadow(6.0, 18.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.35 })
-        .opacity(opacity)
-        .child(el().child(marker).child(cells));
-    root.child(capsule)
+
+    let scale = cx.env().scale.max(1.0);
+    let row_width = (monitor.rect.2 as f32 / scale - 2.0 * (MARGIN + GAP)).max(160.0);
+    let mut cells = row().gap(GAP).max_w(row_width).flex_wrap().justify_center().items_stretch();
+    for workspace in &monitor.workspaces {
+        let mut content = row().items_center().gap(6.0).h(30.0)
+            .child(workspace_style::label(workspace).max_w(76.0));
+        if !workspace.windows.is_empty() {
+            content = content.child(workspace_style::mosaic(workspace, ICON, |window, key, size| {
+                match hud.pixels.get(&window.process_name) {
+                    Some((pixels, letter)) => icons::tile(key, pixels, *letter, size),
+                    // A seeded layout has the correct icon sizes before a show loads the pixels.
+                    None => el().key(key).size(size, size),
+                }
+            }));
+        }
+        let underline = if workspace.is_displayed {
+            workspace_style::marker("marker", hud.accent)
+                .matched(marker_id)
+                .matched_in_place()
+                .matched_motion(MARKER)
+                .transition(Transition::none())
+        } else {
+            el().size(18.0, 2.0)
+        };
+        cells = cells.child(col().key(format!("workspace:{}", workspace.name))
+            .items_center().justify_end().px(6.0).gap(3.0)
+            .opacity(if workspace.is_displayed { 1.0 } else { 0.58 })
+            .opacity_motion(EMPHASIS)
+            .child(content)
+            .child(underline));
+    }
+
+    // Keep the last layout mounted through the hidden state so the next switch can use its
+    // marker as the origin, including when a new show interrupts the capsule's exit.
+    let shown = hud.shown_until.is_some();
+    let capsule = el().key("hud").padding(GAP)
+        .frame_motion(Anim::INSTANT)
+        .transition(Transition::scale(0.96).combined(Transition::offset(0.0, edge)))
+        .transition_motion(PRESENCE, PRESENCE)
+        .opacity(if shown { 1.0 } else { 0.0 })
+        .opacity_motion(PRESENCE)
+        .scale(if shown { 1.0 } else { 0.96 })
+        .scale_motion(PRESENCE)
+        .offset(0.0, if shown { 0.0 } else { edge })
+        .offset_motion(PRESENCE);
+    root.child(workspace_style::material(capsule, scale, cx.system_reduced_transparency()).child(cells))
 }
 
 #[cfg(test)]
@@ -393,12 +422,12 @@ mod tests {
         let mut rt = runtime(&feed);
         feed.show(screen("1", &["chrome", "code", "chrome", "slack", "zoom", "obs"]), HudPosition::Bottom);
         rt.frame(0.05);
-        for app in ["chrome", "code", "slack"] {
+        for app in ["chrome", "code", "slack", "zoom"] {
             assert!(rect(&rt, &format!("icon:1:{app}")).is_some(), "{app}");
         }
-        assert!(rect(&rt, "icon:1:zoom").is_none());
+        assert!(rect(&rt, "icon:1:obs").is_none());
         let more = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("more:1")).and_then(|e| e.text);
-        assert_eq!(more.as_deref(), Some("+2"));
+        assert_eq!(more.as_deref(), Some("+1"));
     }
 
     #[test]
@@ -425,12 +454,17 @@ mod tests {
         let feed = HudFeed::default();
         let mut rt = runtime(&feed);
         feed.show(screen("1", &[]), HudPosition::Bottom);
-        rt.frame(0.05);
+        for _ in 0..5 {
+            rt.frame(0.05);
+        }
         let [_, y, _, h] = rect(&rt, "hud").unwrap();
         assert!((y + h - (180.0 - MARGIN)).abs() < 1.0, "bottom: {y} + {h}");
         feed.show(screen("1", &[]), HudPosition::Top);
-        rt.frame(0.05);
-        assert!((rect(&rt, "hud").unwrap()[1] - MARGIN).abs() < 1.0);
+        for _ in 0..5 {
+            rt.frame(0.05);
+        }
+        let y = rect(&rt, "hud").unwrap()[1];
+        assert!((y - MARGIN).abs() < 1.0, "top: {y}");
     }
 
     #[test]

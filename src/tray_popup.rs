@@ -1,28 +1,28 @@
 //! The tray popup: every monitor's workspaces with their app icons. Clicking one focuses it and
 //! closes the popup, as do Escape and losing focus.
 
-use std::collections::HashSet;
-
-use rune::tok::{self, type_};
-use rune::{Display, El, Key, Pixels, Tx, col, row, text};
+use rune::{Color, Display, El, Key, Pixels, Tx, col, el, row};
 
 use crate::State;
 use crate::icons;
 use crate::snapshot::{Snapshot, Workspace};
+use crate::workspace_style;
 
 /// The popup window's size in logical points before its first snapshot.
-pub const SIZE: (f32, f32) = (224.0, 60.0);
+pub const SIZE: (f32, f32) = (224.0, 84.0);
 
 /// App icon side in points.
-const ICON: f32 = 20.0;
+const ICON: f32 = 14.0;
 /// A monitor column's width in points.
-const COLUMN: f32 = 200.0;
+const COLUMN: f32 = 184.0;
 /// A workspace row's height in points.
-const ROW: f32 = 36.0;
+const ROW: f32 = 44.0;
 /// Points between workspace rows.
-const ROW_GAP: f32 = 6.0;
+const ROW_GAP: f32 = 4.0;
 /// Points between monitor columns, and around them.
-const PAD: f32 = 12.0;
+const PAD: f32 = 8.0;
+/// Transparent space around the material for its shadow.
+const SHADOW_PAD: f32 = 12.0;
 /// Points kept for a workspace's name; longer names truncate.
 const LABEL: f32 = 64.0;
 /// Physical pixels between the popup and the tray icon.
@@ -32,7 +32,8 @@ const GAP: i32 = 8;
 pub fn size(snapshot: &Snapshot) -> (f32, f32) {
     let columns = snapshot.monitors.len().max(1) as f32;
     let rows = snapshot.monitors.iter().map(|m| m.workspaces.len()).max().unwrap_or(0).max(1) as f32;
-    (2.0 * PAD + columns * COLUMN + (columns - 1.0) * PAD, 2.0 * PAD + rows * ROW + (rows - 1.0) * ROW_GAP)
+    let inset = 2.0 * (PAD + SHADOW_PAD);
+    (inset + columns * COLUMN + (columns - 1.0) * PAD, inset + rows * ROW + (rows - 1.0) * ROW_GAP)
 }
 
 /// Where to put a `size` popup (physical pixels) beside the tray icon `rect` (`[x, y, w, h]`):
@@ -59,6 +60,7 @@ fn display_of(rect: [i32; 4], displays: &[Display]) -> Option<&Display> {
 /// focus.
 pub fn open(state: &mut State, tx: &mut Tx, handle: &rune::AppHandle<State>) {
     state.popup_open = true;
+    state.popup_accent = workspace_style::system_accent();
     // Escape reaches the popup only while it holds keyboard focus.
     tx.focus_when_shown("tray-popup", false);
     let points = state.core.snapshot().map_or(SIZE, size);
@@ -83,8 +85,7 @@ fn close(state: &mut State, tx: &mut Tx) {
 }
 
 /// The popup view: monitors left to right, each listing its workspaces.
-pub fn view(state: &State, _: &mut rune::Cx<State>) -> El {
-    let t = tok::theme(true);
+pub fn view(state: &State, cx: &mut rune::Cx<State>) -> El {
     let mut monitors = row().gap(PAD).padding(PAD);
     if let Some(snapshot) = state.core.snapshot().filter(|_| state.popup_open) {
         let mut sorted: Vec<_> = snapshot.monitors.iter().collect();
@@ -101,7 +102,7 @@ pub fn view(state: &State, _: &mut rune::Cx<State>) -> El {
         .key("tray-popup")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .padding(SHADOW_PAD)
         .focusable(true)
         .on_key::<State>(|s, ev, tx| {
             let hit = ev.key == Key::Escape;
@@ -115,28 +116,40 @@ pub fn view(state: &State, _: &mut rune::Cx<State>) -> El {
                 close(s, tx);
             }
         })
-        .child(monitors)
+        .child(workspace_style::material(
+            el().key("tray-surface").w_full().h_full(),
+            cx.env().scale,
+            cx.system_reduced_transparency(),
+        ).child(monitors))
 }
 
-/// One clickable workspace: its label and the deduplicated icons of its apps.
+/// One clickable workspace: a display name, its app mosaic and the focused workspace underline.
 fn workspace_row(state: &State, w: &Workspace) -> El {
-    let t = tok::theme(true);
-    let mut seen = HashSet::new();
-    let mut r = row()
+    let name = col().items_start().justify_center().gap(3.0).w(LABEL)
+        .child(workspace_style::label(w).w_full())
+        .child(if w.has_focus {
+            workspace_style::marker(&format!("tray-marker:{}", w.name), state.popup_accent)
+        } else {
+            el().size(18.0, 2.0)
+        });
+    let mosaic = workspace_style::mosaic(w, ICON, |window, key, size| {
+        let icon = state.icons.borrow_mut().get(window.handle as isize, &window.process_name);
+        let pixels = Pixels::new();
+        pixels.set(icon.width, icon.height, icon.rgba.clone());
+        icons::tile(key, &pixels, icon.letter, size)
+    });
+    let r = row()
         .key(format!("workspace:{}", w.name))
         .h(ROW)
         .items_center()
-        .gap(8.0)
+        .gap(10.0)
         .px(8.0)
-        .radius(8.0)
-        .fill(if w.has_focus { tok::accent(0, true) } else { t.card })
-        .child(text(w.label()).key(format!("workspace-label:{}", w.name)).font(type_::BODY).color(t.text).w(LABEL).truncate());
-    for win in w.windows.iter().filter(|win| seen.insert(win.process_name.as_str())) {
-        let icon = state.icons.borrow_mut().get(win.handle as isize, &win.process_name);
-        let pixels = Pixels::new();
-        pixels.set(icon.width, icon.height, icon.rgba.clone());
-        r = r.child(icons::tile(format!("icon:{}:{}", w.name, win.process_name), &pixels, icon.letter, ICON));
-    }
+        .radius(5.0)
+        .fill(Color::WHITE.alpha(if w.has_focus { 0.08 } else { 0.03 }))
+        .hover_fill(Color::WHITE.alpha(0.13))
+        .focus_selected(w.has_focus)
+        .child(name)
+        .child(mosaic);
     let name = w.name.clone();
     r.on_press_tx::<State>(move |s, tx| {
         s.core.send_command(&format!("focus --workspace {name}"));

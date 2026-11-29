@@ -14,6 +14,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod tray;
 pub mod tray_popup;
+mod workspace_style;
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -31,6 +32,8 @@ pub struct State {
     pub tray: Option<Tray>,
     /// Whether the tray popup is showing.
     pub popup_open: bool,
+    /// The Windows accent used by the popup.
+    popup_accent: rune::Color,
     /// App icons for the popup, cached by process name.
     pub icons: RefCell<icons::Icons>,
     /// Opens the board window; absent in headless tests.
@@ -48,7 +51,18 @@ pub struct State {
 impl State {
     /// State around `core`, showing effects on `tray`.
     pub fn new(core: Core, tray: Option<Tray>) -> Self {
-        Self { core, tray, popup_open: false, icons: RefCell::new(icons::Icons::new(32)), board: None, huds: hud::Huds::default(), board_ui: board::Board::default(), board_app: None, clock: Instant::now() }
+        Self {
+            core,
+            tray,
+            popup_open: false,
+            popup_accent: workspace_style::fallback_accent(),
+            icons: RefCell::new(icons::Icons::new(32)),
+            board: None,
+            huds: hud::Huds::default(),
+            board_ui: board::Board::default(),
+            board_app: None,
+            clock: Instant::now(),
+        }
     }
 
     /// Applies one bridge event to the core on the UI thread and carries out its effects.
@@ -91,7 +105,7 @@ impl State {
         }
         // GlazeWM's monitor events re-query the snapshot, so this follows monitor changes.
         if let Some(snapshot) = self.core.snapshot() {
-            self.huds.sync(snapshot);
+            self.huds.sync(snapshot, self.core.settings().hud_position);
         }
         self.tray.iter().for_each(|t| tray::show_menu(t, &self.core.menu()));
     }

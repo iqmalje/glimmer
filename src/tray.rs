@@ -96,36 +96,60 @@ pub fn show(tray: &Tray, view: &TrayView) {
     tray.set_tooltip(view.tooltip.clone());
 }
 
-/// Draws `label` (its first three characters, upper-cased) in white on a dark rounded tile, as
-/// straight RGBA rows of `TILE` × `TILE` pixels.
+/// Selects a short display name, a numeric workspace name, or a two-character abbreviation.
+pub(crate) fn badge_text(label: &str, name: &str) -> String {
+    let short = label.trim();
+    let supports = |c: char| c.is_ascii_alphanumeric();
+    if (1..=2).contains(&short.len()) && short.chars().all(supports) {
+        return short.to_ascii_uppercase();
+    }
+    if (1..=2).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_digit()) {
+        return name.to_string();
+    }
+    let chars = short.chars().filter(|&c| supports(c)).take(2).collect::<String>();
+    if chars.is_empty() {
+        return name.chars().filter(|&c| supports(c)).take(2).collect::<String>().to_ascii_uppercase();
+    }
+    chars.to_ascii_uppercase()
+}
+
+/// Draws at most two bold glyphs on a high-contrast rounded tile as straight RGBA.
+/// Glyph edges align to the 16 px grid so the 32 px master also scales to smaller tray sizes.
 pub fn tile(label: &str) -> Vec<u8> {
     let size = TILE as usize;
     let mut px = vec![0u8; size * size * 4];
     let (radius, half) = (7.0f32, TILE as f32 / 2.0);
     for y in 0..size {
         for x in 0..size {
-            // Signed distance to the rounded rectangle, anti-aliased over one pixel.
-            let q = |v: usize| ((v as f32 + 0.5 - half).abs() - (half - radius)).max(0.0);
-            let d = (q(x).powi(2) + q(y).powi(2)).sqrt() - radius;
-            let alpha = ((0.5 - d).clamp(0.0, 1.0) * 255.0).round() as u8;
-            px[(y * size + x) * 4..][..4].copy_from_slice(&[40, 40, 46, alpha]);
+            let distance = |extent: f32, radius: f32| {
+                let q = |v: usize| (v as f32 + 0.5 - half).abs() - (extent - radius);
+                let (dx, dy) = (q(x), q(y));
+                dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius
+            };
+            let coverage = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+            let outline = coverage(distance(half, radius));
+            let body = coverage(distance(half - 1.5, radius - 1.5));
+            let channel = |rim: f32, fill: f32| (rim + (fill - rim) * body).round() as u8;
+            px[(y * size + x) * 4..][..4].copy_from_slice(&[
+                channel(155.0, 20.0), channel(173.0, 26.0), channel(196.0, 36.0),
+                (outline * 255.0).round() as u8,
+            ]);
         }
     }
-    let chars: Vec<char> = label.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_uppercase).take(3).collect();
-    let n = chars.len().max(1);
-    // Glyphs are 3 × 5 cells with a one-cell gap; pick the largest cell that fits the tile.
-    let cell = (28 / (4 * n - 1)).min(4);
-    let (width, height) = ((4 * n - 1) * cell, 5 * cell);
-    let (left, top) = ((size - width) / 2, (size - height) / 2);
+
+    let chars: Vec<_> = label.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_uppercase()).take(2).collect();
+    let (cell_x, left) = if chars.len() == 2 { (4, 2) } else { (6, 6) };
+    let cell_y = 4;
+    let top = (size - 5 * cell_y) / 2;
     for (i, &c) in chars.iter().enumerate() {
         for (row, bits) in glyph(c).iter().enumerate() {
             for col in 0..3 {
                 if bits & (0b100 >> col) == 0 {
                     continue;
                 }
-                for dy in 0..cell {
-                    for dx in 0..cell {
-                        let (x, y) = (left + (i * 4 + col) * cell + dx, top + row * cell + dy);
+                for dy in 0..cell_y {
+                    for dx in 0..cell_x {
+                        let (x, y) = (left + i * 16 + col * cell_x + dx, top + row * cell_y + dy);
                         px[(y * size + x) * 4..][..4].copy_from_slice(&[255, 255, 255, 255]);
                     }
                 }
@@ -182,10 +206,12 @@ fn glyph(c: char) -> [u8; 5] {
 mod tests {
     use super::*;
 
+    /// Counts the fully opaque white pixels in the badge.
     fn white(px: &[u8]) -> usize {
         px.chunks(4).filter(|p| p == &[255, 255, 255, 255]).count()
     }
 
+    /// The 32 px master has an opaque high-contrast glyph and a rounded silhouette.
     #[test]
     fn tile_is_rounded_and_draws_the_label() {
         let one = tile("1");
@@ -194,9 +220,9 @@ mod tests {
         assert_eq!(one[((16 * TILE + 1) * 4 + 3) as usize], 255, "edge midpoint is opaque");
         assert!(white(&one) > 0);
         assert_ne!(one, tile("2"));
-        // Long names fit: up to three characters, never out of bounds.
+        // Direct tile callers also get at most two glyphs.
         assert!(white(&tile("web dev")) > 0);
-        assert_eq!(tile("web"), tile("WEB"));
+        assert_eq!(tile("web"), tile("WE"));
         assert!(white(&tile("")) == 0 && white(&tile("é")) > 0);
     }
 }

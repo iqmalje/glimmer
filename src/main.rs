@@ -17,6 +17,7 @@ fn main() -> anyhow::Result<()> {
     let mut app = rune::App::new(glaze_hud::app_spec())
         .window_options(rune::WindowOptions {
             borderless: true,
+            transparent: true,
             always_on_top: true,
             resizable: false,
             // The popup fits its content (`tray_popup::size`), smaller than Rune's default minimum.

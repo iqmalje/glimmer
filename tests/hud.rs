@@ -69,6 +69,9 @@ impl Ui {
                     self.huds.show(monitor, position);
                 }
             }
+            if let Some(snapshot) = self.core.snapshot() {
+                self.huds.sync(snapshot, self.core.settings().hud_position);
+            }
         }
         true
     }
@@ -234,4 +237,71 @@ fn focus_moving_within_a_workspace_shows_nothing() {
         a.frame(0.01);
         assert!(visible(&a, "hud").is_none());
     }
+}
+
+/// A switch lays out a compact capsule, then rapidly switching back retargets its marker in place.
+#[test]
+fn capsule_tiles_apps_and_retargets_the_marker() {
+    let fake = FakeGlazeWm::start();
+    let apps = [("1", 41, "chrome", false), ("1", 42, "code", false), ("1", 43, "slack", false),
+        ("1", 44, "zoom", false), ("1", 45, "obs", false)];
+    let named = |shown| {
+        let mut m = screen("A", 0, &ONE, shown, true, &apps);
+        m["children"][1]["displayName"] = json!("A very long workspace display name");
+        vec![m]
+    };
+    fake.set_monitors(named("1"));
+    let mut ui = Ui::start(&fake, "");
+    let mut rt = ui.hud("A");
+    let get = |rt: &Runtime<Hud>, key: &str| visible(rt, key).unwrap_or_else(|| panic!("missing {key}"));
+    let x = |rt: &Runtime<Hud>, key: &str| {
+        let [x, _, width, _] = get(rt, key).rect;
+        x + width / 2.0
+    };
+
+    publish(&fake, &mut ui, named("2"), "workspace_activated", focused("2"));
+    run(&mut rt, 0.04);
+    let entering = get(&rt, "hud");
+    assert!(entering.opacity < 1.0 && entering.scale < 1.0);
+    let first_travel = x(&rt, "marker");
+    assert!(first_travel > x(&rt, "workspace:1") && first_travel < x(&rt, "workspace:2"));
+    run(&mut rt, 0.31);
+    let capsule = get(&rt, "hud");
+    assert!(entering.rect[1] > capsule.rect[1], "bottom HUD rises into place");
+    let left = get(&rt, "workspace:1");
+    let current = get(&rt, "workspace:2");
+    let right = get(&rt, "workspace:3");
+    let span = right.rect[0] + right.rect[2] - left.rect[0];
+    assert!((8.0..=10.0).contains(&capsule.radius));
+    assert!((0.0..=24.0).contains(&(capsule.rect[2] - span)));
+    assert!(capsule.rect[2] < 250.0, "capsule width: {}", capsule.rect[2]);
+    assert!((current.opacity * current.layer_opacity - 1.0).abs() < 0.01);
+    assert!(left.opacity * left.layer_opacity < 0.75 && right.opacity * right.layer_opacity < 0.75);
+    let label = get(&rt, "workspace-label:2");
+    assert_eq!(label.text.as_deref(), Some("A very long workspace display name"));
+    assert!(label.text_cut);
+    let [a, b, c, d] = ["chrome", "code", "slack", "zoom"]
+        .map(|app| get(&rt, &format!("icon:1:{app}")).rect);
+    assert!(a[0] < b[0] && a[1] < c[1] && c[0] < d[0], "expected two rows of tiles");
+    assert_eq!(get(&rt, "more:1").text.as_deref(), Some("+1"));
+
+    assert_eq!(get(&rt, "marker").fill.hex(), "#60aaffff");
+    let rest = x(&rt, "marker");
+    assert!((rest - x(&rt, "workspace:2")).abs() < 1.0);
+    publish(&fake, &mut ui, named("3"), "workspace_activated", focused("3"));
+    run(&mut rt, 0.05);
+    let moving = x(&rt, "marker");
+    assert!(moving > rest + 1.0 && moving < x(&rt, "workspace:3") - 1.0);
+    publish(&fake, &mut ui, named("1"), "workspace_activated", focused("1"));
+    rt.frame(0.0);
+    assert!((x(&rt, "marker") - moving).abs() < 1.0, "the marker jumped on retarget");
+    run(&mut rt, 0.08);
+    assert!(x(&rt, "marker") < moving);
+    run(&mut rt, 0.3);
+    assert!(marker_on(&rt, "1"));
+    run(&mut rt, 0.84);
+    let exiting = get(&rt, "hud");
+    assert!(exiting.opacity < 1.0 && exiting.scale < 1.0 && exiting.rect[1] > capsule.rect[1]);
+    run(&mut rt, 0.4);
+    assert!(visible(&rt, "hud").is_none());
 }

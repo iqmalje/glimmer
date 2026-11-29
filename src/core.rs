@@ -15,12 +15,12 @@ use crate::bridge::{BridgeEvent, Request};
 use crate::rules::{Assignments, RulesFile};
 use crate::settings::{HudPosition, Settings};
 use crate::snapshot::{Monitor, Snapshot};
-use crate::tray::MenuAction;
+use crate::tray::{MenuAction, badge_text};
 
 /// What the tray icon shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayView {
-    /// The text drawn on the icon: the focused workspace's name.
+    /// The short text drawn on the focused workspace's badge.
     pub label: String,
     /// The hover tooltip: "Workspace <name>".
     pub tooltip: String,
@@ -219,12 +219,21 @@ impl Core {
             }
             BridgeEvent::Snapshot(s) => s,
         };
-        let focused = |s: &Snapshot| s.focused_workspace().map(|w| w.label().to_string());
-        let label = focused(&snapshot);
-        let changed = label != self.snapshot.as_ref().and_then(focused);
         let mut effects = Vec::new();
-        if let Some(label) = label.filter(|_| changed) {
-            effects.push(Effect::Tray(TrayView { tooltip: format!("Workspace {label}"), label }));
+        if let Some(workspace) = snapshot.focused_workspace() {
+            let label = workspace.label();
+            let previous = self.snapshot.as_ref().and_then(Snapshot::focused_workspace);
+            if !previous.is_some_and(|old| old.name == workspace.name && old.label() == label) {
+                let badge = badge_text(label, &workspace.name);
+                let badge = if badge.is_empty() {
+                    snapshot.monitors.iter().flat_map(|monitor| &monitor.workspaces)
+                        .position(|w| w.name == workspace.name)
+                        .map_or_else(|| "-".to_string(), |index| (index % 99 + 1).to_string())
+                } else {
+                    badge
+                };
+                effects.push(Effect::Tray(TrayView { tooltip: format!("Workspace {label}"), label: badge }));
+            }
         }
         if let Some(previous) = self.snapshot.as_ref().filter(|_| self.settings.hud_enabled) {
             let mut affected = snapshot.switched_monitor(previous).into_iter().collect::<Vec<_>>();
