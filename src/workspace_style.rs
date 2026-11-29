@@ -52,9 +52,23 @@ pub(crate) fn material(surface: El, scale: f32, opaque: bool) -> El {
         )
 }
 
-/// Builds the accent underline shared by the HUD and popup.
-pub(crate) fn marker(key: &str, accent: Color) -> El {
-    el().key(key).size(18.0, 2.0).radius(1.0).fill(accent)
+/// Corner radius of the glass box: the capsule's radius minus its padding.
+const GLASS_RADIUS: f32 = 3.0;
+
+/// Builds the frosted glass box behind a current workspace group, shared by the HUD and popup.
+/// It fills its parent, so the parent's size is the box's size.
+pub(crate) fn marker(key: &str, accent: Color, scale: f32) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(GLASS_RADIUS)
+        .fill(Color::WHITE.alpha(0.12))
+        .border(1.0, accent.alpha(0.35))
+        .child(
+            el().key(format!("{key}-highlight"))
+                .pin(Some(GLASS_RADIUS), Some(0.0), Some(GLASS_RADIUS), None)
+                .h(1.0 / scale.max(1.0))
+                .fill(Color::WHITE.alpha(0.32)),
+        )
 }
 
 /// The GlazeWM display name, constrained by the caller's layout.

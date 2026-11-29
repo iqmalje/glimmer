@@ -231,13 +231,15 @@ mod popup {
 
         let [x, y, w, h] = element(&rt, "monitor:m1").rect;
         let (width, height) = tray_popup::size(rt.state.core.snapshot().unwrap());
-        assert!((x + w + x - width).abs() < 0.5 && (y + h + y - height).abs() < 0.5, "content {x},{y} {w}x{h} in {width}x{height}");
+        // The name's width is estimated, so the window may be a few points wider than its content.
+        assert!((0.0..8.0).contains(&(width - (x + w + x))) && (y + h + y - height).abs() < 0.5, "content {x},{y} {w}x{h} in {width}x{height}");
         assert!(width < 300.0 && height < 300.0, "{width}x{height}");
 
-        let (focused, other) = (element(&rt, "workspace:Gaming").fill, element(&rt, "workspace:Main").fill);
-        assert!(focused.a > other.a, "focused {focused:?}, other {other:?}");
-        let marker = element(&rt, "tray-marker:Gaming");
-        assert_eq!(marker.fill.hex(), "#60aaffff");
+        let (row, other) = (element(&rt, "workspace:Gaming"), element(&rt, "workspace:Main"));
+        assert_eq!(other.fill.a, 0.0, "no opaque per-row box");
+        let glass = element(&rt, "tray-marker:Gaming");
+        assert!(glass.fill.a > 0.05 && glass.fill.a < 0.2, "glass fill {:?}", glass.fill);
+        assert!((glass.rect[0] - row.rect[0]).abs() < 1.0 && (glass.rect[2] - row.rect[2]).abs() < 1.0, "glass {:?} covers row {:?}", glass.rect, row.rect);
         assert!(rt.find("tray-marker:Main").is_none());
 
         let label = element(&rt, "workspace-label:Gaming");
@@ -245,6 +247,7 @@ mod popup {
         let text_w = label.text_size.unwrap()[0];
         assert!(text_w <= label.rect[2] + 0.5 || label.text_cut, "text {text_w} in {:?}", label.rect);
         assert!(icon.rect[0] >= label.rect[0] + label.rect[2], "label {:?}, icon {:?}", label.rect, icon.rect);
+        assert!(icon.rect[0] - (label.rect[0] + label.rect[2]) < 16.0, "name hugs its icons: label {:?}, icon {:?}", label.rect, icon.rect);
 
         assert_eq!(element(&rt, "letter:icon:Gaming:steam").text.as_deref(), Some("S"));
     }

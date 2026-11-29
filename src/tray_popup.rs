@@ -13,27 +13,48 @@ pub const SIZE: (f32, f32) = (224.0, 84.0);
 
 /// App icon side in points.
 const ICON: f32 = 14.0;
-/// A monitor column's width in points.
-const COLUMN: f32 = 184.0;
 /// A workspace row's height in points.
-const ROW: f32 = 44.0;
+const ROW: f32 = 34.0;
 /// Points between workspace rows.
 const ROW_GAP: f32 = 4.0;
 /// Points between monitor columns, and around them.
 const PAD: f32 = 8.0;
 /// Transparent space around the material for its shadow.
 const SHADOW_PAD: f32 = 12.0;
-/// Points kept for a workspace's name; longer names truncate.
+/// Points between a workspace's name and its icons.
+const NAME_GAP: f32 = 8.0;
+/// Horizontal padding inside a workspace row.
+const ROW_PAD: f32 = 8.0;
+/// The narrowest a column gets.
+const MIN_ROW: f32 = 56.0;
+/// Points kept for a workspace's name at most; longer names truncate.
 const LABEL: f32 = 64.0;
 /// Physical pixels between the popup and the tray icon.
 const GAP: i32 = 8;
 
-/// The popup's size in logical points for `snapshot`: just its monitor columns, padded.
+/// The popup's size in logical points for `snapshot`: just its monitor columns, padded. Rows hug
+/// their content, so each column is as wide as its widest row.
 pub fn size(snapshot: &Snapshot) -> (f32, f32) {
-    let columns = snapshot.monitors.len().max(1) as f32;
     let rows = snapshot.monitors.iter().map(|m| m.workspaces.len()).max().unwrap_or(0).max(1) as f32;
+    let columns = snapshot.monitors.len().max(1) as f32;
+    let widths: f32 = snapshot.monitors.iter()
+        .map(|m| m.workspaces.iter().map(row_width).fold(MIN_ROW, f32::max))
+        .sum::<f32>()
+        .max(MIN_ROW);
     let inset = 2.0 * (PAD + SHADOW_PAD);
-    (inset + columns * COLUMN + (columns - 1.0) * PAD, inset + rows * ROW + (rows - 1.0) * ROW_GAP)
+    (inset + widths + (columns - 1.0) * PAD, inset + rows * ROW + (rows - 1.0) * ROW_GAP)
+}
+
+/// A workspace row's width: padding, an estimate of its name's text, and its mosaic (two icons a
+/// line, plus the overflow count).
+fn row_width(w: &Workspace) -> f32 {
+    let mut apps: Vec<_> = w.windows.iter().map(|x| x.process_name.as_str()).collect();
+    apps.sort_unstable();
+    apps.dedup();
+    let across = apps.len().min(2) as f32;
+    let more = if apps.len() > 4 { 22.0 } else { 0.0 };
+    let mosaic = if apps.is_empty() { 0.0 } else { NAME_GAP + across * ICON + (across - 1.0) * 2.0 + more };
+    2.0 * ROW_PAD + (w.label().chars().count() as f32 * 7.5).min(LABEL) + mosaic
 }
 
 /// Where to put a `size` popup (physical pixels) beside the tray icon `rect` (`[x, y, w, h]`):
@@ -91,9 +112,9 @@ pub fn view(state: &State, cx: &mut rune::Cx<State>) -> El {
         let mut sorted: Vec<_> = snapshot.monitors.iter().collect();
         sorted.sort_by_key(|m| m.rect.0);
         for m in sorted {
-            let mut column = col().key(format!("monitor:{}", m.id)).gap(ROW_GAP).w(COLUMN);
+            let mut column = col().key(format!("monitor:{}", m.id)).gap(ROW_GAP);
             for w in &m.workspaces {
-                column = column.child(workspace_row(state, w));
+                column = column.child(workspace_row(state, w, cx.env().scale));
             }
             monitors = monitors.child(column);
         }
@@ -123,33 +144,27 @@ pub fn view(state: &State, cx: &mut rune::Cx<State>) -> El {
         ).child(monitors))
 }
 
-/// One clickable workspace: a display name, its app mosaic and the focused workspace underline.
-fn workspace_row(state: &State, w: &Workspace) -> El {
-    let name = col().items_start().justify_center().gap(3.0).w(LABEL)
-        .child(workspace_style::label(w).w_full())
-        .child(if w.has_focus {
-            workspace_style::marker(&format!("tray-marker:{}", w.name), state.popup_accent)
-        } else {
-            el().size(18.0, 2.0)
-        });
+/// One clickable workspace: its display name and app mosaic, on a glass box when focused.
+fn workspace_row(state: &State, w: &Workspace, scale: f32) -> El {
     let mosaic = workspace_style::mosaic(w, ICON, |window, key, size| {
         let icon = state.icons.borrow_mut().get(window.handle as isize, &window.process_name);
         let pixels = Pixels::new();
         pixels.set(icon.width, icon.height, icon.rgba.clone());
         icons::tile(key, &pixels, icon.letter, size)
     });
-    let r = row()
+    let mut r = row()
         .key(format!("workspace:{}", w.name))
         .h(ROW)
         .items_center()
-        .gap(10.0)
-        .px(8.0)
-        .radius(5.0)
-        .fill(Color::WHITE.alpha(if w.has_focus { 0.08 } else { 0.03 }))
-        .hover_fill(Color::WHITE.alpha(0.13))
-        .focus_selected(w.has_focus)
-        .child(name)
-        .child(mosaic);
+        .gap(NAME_GAP)
+        .px(ROW_PAD)
+        .radius(3.0)
+        .hover_fill(Color::WHITE.alpha(0.06))
+        .focus_selected(w.has_focus);
+    if w.has_focus {
+        r = r.child(workspace_style::marker(&format!("tray-marker:{}", w.name), state.popup_accent, scale));
+    }
+    let r = r.child(workspace_style::label(w).max_w(LABEL)).child(mosaic);
     let name = w.name.clone();
     r.on_press_tx::<State>(move |s, tx| {
         s.core.send_command(&format!("focus --workspace {name}"));

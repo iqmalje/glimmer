@@ -104,11 +104,10 @@ fn run(rt: &mut Runtime<Hud>, secs: f64) {
     }
 }
 
-/// The marker sits over workspace `name`.
+/// The glass box covers workspace `name`'s whole group.
 fn marker_on(rt: &Runtime<Hud>, name: &str) -> bool {
     let (Some(m), Some(w)) = (visible(rt, "marker"), visible(rt, &format!("workspace:{name}"))) else { return false };
-    let x = m.rect[0] + m.rect[2] / 2.0;
-    w.rect[0] < x && x < w.rect[0] + w.rect[2]
+    (m.rect[0] - w.rect[0]).abs() < 1.0 && (m.rect[2] - w.rect[2]).abs() < 1.0
 }
 
 /// The visible workspace labels, left to right.
@@ -285,7 +284,7 @@ fn capsule_tiles_apps_and_retargets_the_marker() {
     assert!(a[0] < b[0] && a[1] < c[1] && c[0] < d[0], "expected two rows of tiles");
     assert_eq!(get(&rt, "more:1").text.as_deref(), Some("+1"));
 
-    assert_eq!(get(&rt, "marker").fill.hex(), "#60aaffff");
+    assert!(get(&rt, "marker").fill.a > 0.05 && get(&rt, "marker").fill.a < 0.2, "translucent glass");
     let rest = x(&rt, "marker");
     assert!((rest - x(&rt, "workspace:2")).abs() < 1.0);
     publish(&fake, &mut ui, named("3"), "workspace_activated", focused("3"));

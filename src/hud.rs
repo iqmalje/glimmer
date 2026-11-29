@@ -28,7 +28,7 @@ use crate::workspace_style;
 pub const VISIBLE: f64 = 1.2;
 /// The spring for the capsule's opacity, rise and scale.
 const PRESENCE: Spring = Spring::new(0.17, 0.0);
-/// The spring for the underline when the displayed workspace changes.
+/// The spring for the glass box when the displayed workspace changes.
 const MARKER: Spring = Spring::new(0.22, 0.0);
 /// The spring for dimming and brightening workspace groups.
 const EMPHASIS: Spring = Spring::new(0.15, 0.0);
@@ -355,21 +355,18 @@ pub fn view(hud: &Hud, cx: &mut Cx<Hud>) -> El {
                 }
             }));
         }
-        let underline = if workspace.is_displayed {
-            workspace_style::marker("marker", hud.accent)
+        let mut cell = col().key(format!("workspace:{}", workspace.name))
+            .items_center().justify_center().px(6.0).py(3.0)
+            .opacity(if workspace.is_displayed { 1.0 } else { 0.58 })
+            .opacity_motion(EMPHASIS);
+        if workspace.is_displayed {
+            cell = cell.child(workspace_style::marker("marker", hud.accent, scale)
                 .matched(marker_id)
                 .matched_in_place()
                 .matched_motion(MARKER)
-                .transition(Transition::none())
-        } else {
-            el().size(18.0, 2.0)
-        };
-        cells = cells.child(col().key(format!("workspace:{}", workspace.name))
-            .items_center().justify_end().px(6.0).gap(3.0)
-            .opacity(if workspace.is_displayed { 1.0 } else { 0.58 })
-            .opacity_motion(EMPHASIS)
-            .child(content)
-            .child(underline));
+                .transition(Transition::none()));
+        }
+        cells = cells.child(cell.child(content));
     }
 
     // Keep the last layout mounted through the hidden state so the next switch can use its
