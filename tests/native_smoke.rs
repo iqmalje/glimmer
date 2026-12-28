@@ -5,8 +5,8 @@
 use std::process::exit;
 use std::time::Duration;
 
-use glaze_hud::hud::{HudFeed, compose_overlay, overlay};
-use glaze_hud::{MenuState, TrayView, tray};
+use glimmer::hud::{HudFeed, compose_overlay, overlay};
+use glimmer::{MenuState, TrayView, tray};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,

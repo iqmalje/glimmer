@@ -1,6 +1,6 @@
-# glaze-hud
+# Glimmer
 
-A Windows companion app for GlazeWM, built with Rune (github.com/anomalyco/rune). It replaces Zebar with a tray icon and popup, shows a quick workspace HUD on workspace switches, and offers a default-apps board that writes GlazeWM window rules. What it does and why: `docs/specs/glaze-hud.md`.
+A Windows companion app for GlazeWM, built with Rune (github.com/anomalyco/rune). It replaces Zebar with a tray icon and popup, shows a quick workspace HUD on workspace switches, and offers a default-apps board that writes GlazeWM window rules. What it does and why: `docs/specs/glimmer.md`.
 
 - Talks to GlazeWM only over its IPC WebSocket (`ws://127.0.0.1:6123`, JSON). Never depend on GlazeWM's crates: they are GPL-3.0 and this repo is MIT.
 - Everything testable lives in the library (`src/lib.rs` and its modules). `src/main.rs` only launches.

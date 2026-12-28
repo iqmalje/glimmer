@@ -1,4 +1,4 @@
-//! Read and replace glaze-hud's managed block in GlazeWM's active configuration.
+//! Read and replace Glimmer's managed block in GlazeWM's active configuration.
 
 mod block;
 #[cfg(test)]
@@ -34,7 +34,7 @@ pub fn write_assignments(config: &str, assignments: &Assignments) -> Result<Stri
     let output = block.replace(config, assignments)?;
     ensure!(
         read_assignments(&output).ok().as_ref() == Some(assignments),
-        "glaze-hud could not read back the rules it would write"
+        "Glimmer could not read back the rules it would write"
     );
     Ok(output)
 }
@@ -185,7 +185,7 @@ impl RulesFile {
             .with_context(|| format!("resolving {}", self.path.display()))?;
         let original = self.load_text()?;
         let updated = write_assignments(&original, assignments)?;
-        let backup = path.with_added_extension("glaze-hud.bak");
+        let backup = path.with_added_extension("glimmer.bak");
         atomic_write(&backup, &original)?;
         ensure!(
             self.load_text()? == original,
@@ -197,7 +197,7 @@ impl RulesFile {
             // shortcut: compare-then-replace still races a writer in between, upgrade to a file lock if that bites.
             ensure!(
                 self.load_text()? == updated,
-                "reload failed ({error:#}) and {} changed since glaze-hud wrote it, so it was \
+                "reload failed ({error:#}) and {} changed since Glimmer wrote it, so it was \
                  left as is; the original is in {}",
                 path.display(),
                 backup.display()

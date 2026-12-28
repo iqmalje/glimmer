@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use glaze_hud::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
-use glaze_hud::rules::read_assignments;
-use glaze_hud::{BridgeEvent, State, board};
+use glimmer::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
+use glimmer::rules::read_assignments;
+use glimmer::{BridgeEvent, State, board};
 use rune::{Env, Runtime};
 
-const SLACK: &str = "  # glaze-hud:begin\n  - commands: ['move --workspace 3']\n    match:\n      - window_process: { equals: 'slack' }\n    on: ['manage']\n  # glaze-hud:end\n";
+const SLACK: &str = "  # glimmer:begin\n  - commands: ['move --workspace 3']\n    match:\n      - window_process: { equals: 'slack' }\n    on: ['manage']\n  # glimmer:end\n";
 const HAND: &str = "# hand written\nwindow_rules:\n  - commands: ['ignore']\n    match:\n      - window_process: { equals: 'zebar' }\n";
 const AFTER: &str = "general:\n  x: 1\n# end\n";
 const RELOAD: &str = "command wm-reload-config";
@@ -40,7 +40,7 @@ impl Fixture {
             vec![ws("1", vec![window(1, "chrome", "c", true)]), ws("2", vec![window(2, "code", "c", false)]), ws("3", vec![])],
         )]);
         let (tx, events) = channel();
-        let core = glaze_hud::start(fake.url(), move |e| drop(tx.send(e))).unwrap();
+        let core = glimmer::start(fake.url(), move |e| drop(tx.send(e))).unwrap();
         let state = State::new(core, None);
         let rt = Runtime::new(state, board::view, board::SIZE, Env { system_dark: true, scale: 1.0 });
         let mut f = Self { fake, rt, events, config: path.clone(), _dir: dir };
@@ -167,7 +167,7 @@ fn edits_and_reopening_keep_a_save_in_flight() {
 fn a_tray_reload_reply_does_not_finish_a_board_save() {
     let mut f = Fixture::new(HAND);
     f.fake.script_command("wm-reload-config", Err("bad config".into()));
-    f.rt.update(|s, tx| s.menu_action(glaze_hud::tray::MenuAction::ReloadConfig, tx));
+    f.rt.update(|s, tx| s.menu_action(glimmer::tray::MenuAction::ReloadConfig, tx));
     // The tray's reload is answered with an error, unseen by the board yet; the save's succeeds.
     assert!(f.fake.wait_for_frame(RELOAD));
     f.fake.script_command("wm-reload-config", Ok(()));

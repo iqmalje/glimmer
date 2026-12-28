@@ -280,7 +280,7 @@ pub fn app(feed: HudFeed, insets: (f32, f32)) -> rune::App<Hud> {
 
 /// Builds the HUD runtime with the appropriate accent source.
 fn app_with_accent(feed: HudFeed, insets: (f32, f32), native_accent: bool) -> rune::App<Hud> {
-    let spec = AppSpec { poll: Some(poll), setup: Some(setup), ..AppSpec::new("glaze-hud HUD", (960.0, 180.0), Hud::default, view) };
+    let spec = AppSpec { poll: Some(poll), setup: Some(setup), ..AppSpec::new("Glimmer HUD", (960.0, 180.0), Hud::default, view) };
     rune::App::new(spec).init(move || Hud::new(feed, insets, native_accent))
 }
 

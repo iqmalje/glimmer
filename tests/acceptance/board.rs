@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use glaze_hud::rules;
+use glimmer::rules;
 
 use crate::support::{App, click, drag, one_monitor, visible, wait_until};
 
@@ -21,12 +21,12 @@ const AFTER_BLOCK: &str = "general:\r\n  focus_follows_cursor: false\r\n# End of
 
 /// A starting config in which Slack has an assignment but is no longer running.
 const SLACK_BLOCK: &str = concat!(
-    "  # glaze-hud:begin\r\n",
+    "  # glimmer:begin\r\n",
     "  - commands: ['move --workspace 3']\r\n",
     "    match:\r\n",
     "      - window_process: { equals: 'slack' }\r\n",
     "    on: ['manage']\r\n",
-    "  # glaze-hud:end\r\n",
+    "  # glimmer:end\r\n",
 );
 
 /// The exact reload command recorded by the fake GlazeWM.
@@ -48,12 +48,12 @@ fn saving_chrome_and_code_assignments_preserves_the_config_and_reloads_glazewm()
 
     assert!(app.fake.wait_for_frame(RELOAD));
     let saved = fs::read_to_string(app.config()).unwrap();
-    assert_eq!(saved.matches("# glaze-hud:begin").count(), 1);
-    assert_eq!(saved.matches("# glaze-hud:end").count(), 1);
-    let (prefix, _) = saved.split_once("# glaze-hud:begin").unwrap();
+    assert_eq!(saved.matches("# glimmer:begin").count(), 1);
+    assert_eq!(saved.matches("# glimmer:end").count(), 1);
+    let (prefix, _) = saved.split_once("# glimmer:begin").unwrap();
     let begin_line = prefix.rfind('\n').unwrap() + 1;
     assert_eq!(&prefix.as_bytes()[..begin_line], BEFORE_BLOCK.as_bytes());
-    let (_, after_end_marker) = saved.split_once("# glaze-hud:end").unwrap();
+    let (_, after_end_marker) = saved.split_once("# glimmer:end").unwrap();
     let (_, suffix) = after_end_marker.split_once('\n').unwrap();
     assert_eq!(suffix.as_bytes(), AFTER_BLOCK.as_bytes());
 

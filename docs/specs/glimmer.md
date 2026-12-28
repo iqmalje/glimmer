@@ -1,4 +1,4 @@
-# glaze-hud: workspace HUD, tray popup and default-apps board for GlazeWM
+# Glimmer: workspace HUD, tray popup and default-apps board for GlazeWM
 
 ## Problem Statement
 
@@ -6,7 +6,7 @@ I run GlazeWM on Windows with Zebar as its status bar. I don't like a bar across
 
 ## Solution
 
-glaze-hud is a small Windows app that runs beside GlazeWM and replaces Zebar. GlazeWM launches it at startup.
+Glimmer is a small Windows app that runs beside GlazeWM and replaces Zebar. GlazeWM launches it at startup.
 
 - A **tray icon** shows the focused workspace's name. Left click opens the **tray popup**: every monitor's workspaces with their app icons. Clicking one switches to it. Right click opens the **tray menu** with settings and actions.
 - The **HUD** pops up on the monitor that changed when I switch workspaces or send a window to another workspace. It's a capsule showing that monitor's workspaces with app icons and a marker on the one I'm on, then it fades out. It never takes focus and clicks pass through it.
@@ -25,7 +25,7 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
 7. As a GlazeWM user, I want tray menu items to turn the HUD on or off, put it at the top or bottom of the screen, pause or resume tiling, reload GlazeWM's config, open the board, and quit, with my choices remembered across restarts, so that I can control it without editing files.
 8. As a GlazeWM user, I want a board that shows my running apps with their icons and lets me assign each to a workspace, so that I can set up default workspaces visually.
 9. As a GlazeWM user, I want saving the board to write GlazeWM window rules and reload GlazeWM, without touching anything else in my config, so that open and future windows of those apps go to their assigned workspaces and my hand-written config is safe.
-10. As a GlazeWM user, I want glaze-hud to keep working when GlazeWM restarts or isn't running yet, and to quit when GlazeWM exits, so that I never have to babysit it.
+10. As a GlazeWM user, I want Glimmer to keep working when GlazeWM restarts or isn't running yet, and to quit when GlazeWM exits, so that I never have to babysit it.
 
 ## Implementation Decisions
 
@@ -44,7 +44,7 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
   - Windows carry `id`, `handle`, `processName`, `title` and `hasFocus`.
 - Subscribed events: `workspace_activated`, `workspace_deactivated`, `workspace_updated`, `focus_changed`, `focused_container_moved`, `window_managed`, `window_unmanaged`, `monitor_added`, `monitor_removed`, `monitor_updated`, `pause_changed`, `user_config_changed`, `application_exiting`.
 - Snapshot upkeep: on connect, query monitors (which nest workspaces and windows) and paused state. After any structural event, re-query monitors rather than patching the tree by hand. This favours correctness; queries are cheap and local.
-- The bridge runs off the UI thread and reconnects with backoff when the socket drops or GlazeWM isn't running yet. `application_exiting` quits glaze-hud. Snapshots arrive in order, and a command's reply arrives before the snapshot it causes.
+- The bridge runs off the UI thread and reconnects with backoff when the socket drops or GlazeWM isn't running yet. `application_exiting` quits Glimmer. Snapshots arrive in order, and a command's reply arrives before the snapshot it causes.
 
 **HUD triggers**
 - **Workspace switch**: the focused workspace's name differs from the previous snapshot's. The HUD shows on that workspace's monitor.
@@ -69,14 +69,14 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
 - Cache by process name. When extraction fails, fall back to a tile showing the app name's first letter.
 
 **Settings**
-- `%USERPROFILE%\.glzr\glaze-hud\settings.toml` holds the HUD on/off switch (default on) and the HUD position (default bottom). It's read at start and written on change. A missing or invalid file falls back to the defaults and logs a warning.
+- `%USERPROFILE%\.glzr\glimmer\settings.toml` holds the HUD on/off switch (default on) and the HUD position (default bottom). It's read at start and written on change. A missing or invalid file falls back to the defaults and logs a warning.
 
 **Managed block (the board's output)**
 - The GlazeWM config path is `GLAZEWM_CONFIG_PATH` when set, otherwise `%USERPROFILE%\.glzr\glazewm\config.yaml`. `user_config_changed` updates it to the path GlazeWM actually loaded.
-- glaze-hud owns only the lines between two marker comments (`# glaze-hud:begin` and `# glaze-hud:end`) inside the top-level `window_rules` list. If the markers are missing, they go at the end of that list, and the list is created if it doesn't exist.
+- Glimmer owns only the lines between two marker comments (`# glimmer:begin` and `# glimmer:end`) inside the top-level `window_rules` list. If the markers are missing, they go at the end of that list, and the list is created if it doesn't exist.
 - Each assignment becomes one rule: match the window process exactly, run `move --workspace <name>`, on `manage`. One app has at most one assignment.
 - The writer is text-based: every byte outside the managed block survives, comments included. Reading parses only the managed block back into assignments. A malformed block is reported as an error, never overwritten silently.
-- On save, back up the current file once as `config.yaml.glaze-hud.bak` (overwritten on each save), write atomically (temp file then rename), then immediately send `wm-reload-config`. GlazeWM reapplies `manage` rules to open managed windows, so the reload can move windows of assigned apps to their workspaces. If GlazeWM's reply has `success: false`, restore the backup, reload again, and show the error on the board. [GlazeWM reload implementation](https://github.com/glzr-io/glazewm/blob/v3.9.1/packages/wm/src/commands/general/reload_config.rs#L20-L27)
+- On save, back up the current file once as `config.yaml.glimmer.bak` (overwritten on each save), write atomically (temp file then rename), then immediately send `wm-reload-config`. GlazeWM reapplies `manage` rules to open managed windows, so the reload can move windows of assigned apps to their workspaces. If GlazeWM's reply has `success: false`, restore the backup, reload again, and show the error on the board. [GlazeWM reload implementation](https://github.com/glzr-io/glazewm/blob/v3.9.1/packages/wm/src/commands/general/reload_config.rs#L20-L27)
 
 **Board**
 - An ordinary Rune window, opened from the tray menu and closable. It lists running apps (unique process names from the snapshot, with icons) and the workspaces GlazeWM knows. Assigning means dragging an app onto a workspace, or picking a workspace from the app's menu. "None" clears an assignment.
@@ -94,14 +94,14 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
   3. Given Chrome on workspace 1, when the fake GlazeWM reports Chrome on workspace 3 (on the same monitor) after a `focus_changed` event, then the HUD becomes visible with Chrome's icon under 3 and not under 1.
   4. Given focus moves from one window to another on the same workspace, when `focus_changed` arrives, then no HUD becomes visible.
   5. Given the HUD is turned off in settings, when a workspace is activated, then no HUD becomes visible.
-  6. Given the focused workspace is 4, when glaze-hud connects, then the tray tooltip says "Workspace 4", and it says "Workspace 2" after workspace 2 is activated.
-  7. Given the tray popup is open, when the user clicks workspace 3, then glaze-hud sends `command focus --workspace 3` and the popup closes.
-  8. Given GlazeWM is not paused, when the user picks Pause tiling, then glaze-hud sends `command wm-toggle-pause`, and the item shows checked after `pause_changed` reports paused.
-  9. Given a config file with hand-written rules and comments, when the user assigns Chrome to 1 and Code to 2 on the board and saves, then the file has a managed block with exactly those two rules, every byte outside the block is unchanged, and glaze-hud sends `command wm-reload-config`.
+  6. Given the focused workspace is 4, when Glimmer connects, then the tray tooltip says "Workspace 4", and it says "Workspace 2" after workspace 2 is activated.
+  7. Given the tray popup is open, when the user clicks workspace 3, then Glimmer sends `command focus --workspace 3` and the popup closes.
+  8. Given GlazeWM is not paused, when the user picks Pause tiling, then Glimmer sends `command wm-toggle-pause`, and the item shows checked after `pause_changed` reports paused.
+  9. Given a config file with hand-written rules and comments, when the user assigns Chrome to 1 and Code to 2 on the board and saves, then the file has a managed block with exactly those two rules, every byte outside the block is unchanged, and Glimmer sends `command wm-reload-config`.
   10. Given the fake GlazeWM answers `wm-reload-config` with `success: false`, when the user saves the board, then the config file is byte-identical to before and the board shows the error.
   11. Given a config file whose managed block assigns Slack to 3, when the board opens with Slack not running, then it shows Slack assigned to 3.
-  12. Given GlazeWM isn't running when glaze-hud starts, when the fake GlazeWM starts listening later, then glaze-hud connects and the tray tooltip shows the focused workspace.
-  13. Given glaze-hud is connected, when `application_exiting` arrives, then glaze-hud quits.
+  12. Given GlazeWM isn't running when Glimmer starts, when the fake GlazeWM starts listening later, then Glimmer connects and the tray tooltip shows the focused workspace.
+  13. Given Glimmer is connected, when `application_exiting` arrives, then Glimmer quits.
 - Prior art: Rune's headless runtime tests (Rune's `examples/hello` test, and "Testing an app headless" in Rune's README), plus the placeholder headless test in this repo.
 
 ## Out of Scope
@@ -114,6 +114,6 @@ It only watches GlazeWM and sends it commands. It never moves windows itself.
 
 ## Further Notes
 
-- To swap Zebar out (manual, one time): in GlazeWM's config, replace `shell-exec zebar` in `startup_commands` with `shell-exec <path to glaze-hud.exe>`, drop the Zebar `taskkill` from `shutdown_commands`, and lower `gaps.outer_gap.top` (sized for Zebar) to match the other edges.
+- To swap Zebar out (manual, one time): in GlazeWM's config, replace `shell-exec zebar` in `startup_commands` with `shell-exec <path to glimmer.exe>`, drop the Zebar `taskkill` from `shutdown_commands`, and lower `gaps.outer_gap.top` (sized for Zebar) to match the other edges.
 - GlazeWM emits nothing on `move --workspace`, so move detection relies on the event that follows it (normally `focus_changed`) and the snapshot diff. Verify this against real GlazeWM before release; if some move emits nothing at all, note it rather than polling.
 - Rune is pre-release and pinned. Rune doesn't report display changes, so monitor changes come from GlazeWM's events.

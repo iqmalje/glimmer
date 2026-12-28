@@ -42,7 +42,7 @@ pub struct MenuState {
 pub enum Effect {
     /// Redraw the tray icon.
     Tray(TrayView),
-    /// Quit glaze-hud.
+    /// Quit Glimmer.
     Quit,
     /// Open the board window.
     OpenBoard,

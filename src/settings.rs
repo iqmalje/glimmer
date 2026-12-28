@@ -1,4 +1,4 @@
-//! glaze-hud's own preferences, kept in `%USERPROFILE%\.glzr\glaze-hud\settings.toml`.
+//! Glimmer's own preferences, kept in `%USERPROFILE%\.glzr\glimmer\settings.toml`.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -38,7 +38,7 @@ impl Settings {
     /// The default settings path under `USERPROFILE`.
     pub fn default_path() -> Result<PathBuf> {
         let home = env::var_os("USERPROFILE").context("USERPROFILE is not set")?;
-        Ok(PathBuf::from(home).join(".glzr").join("glaze-hud").join("settings.toml"))
+        Ok(PathBuf::from(home).join(".glzr").join("glimmer").join("settings.toml"))
     }
 
     /// Reads `path`; a missing or invalid file gives the defaults, with a warning.

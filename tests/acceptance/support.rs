@@ -6,11 +6,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use glaze_hud::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
-use glaze_hud::hud::{self, Hud};
-use glaze_hud::snapshot::Snapshot;
-use glaze_hud::tray::MenuAction;
-use glaze_hud::{BridgeEvent, MenuState, State, board, tray_popup};
+use glimmer::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
+use glimmer::hud::{self, Hud};
+use glimmer::snapshot::Snapshot;
+use glimmer::tray::MenuAction;
+use glimmer::{BridgeEvent, MenuState, State, board, tray_popup};
 use rune::runtime::ElementInfo;
 use rune::{AppSpec, Env, Runtime};
 use tempfile::TempDir;
@@ -104,7 +104,7 @@ pub fn drag<S: 'static>(runtime: &mut Runtime<S>, app: &str, workspace: &str) {
     runtime.frame(1.0 / 60.0);
 }
 
-/// glaze-hud's UI-thread `State` in a headless window, fed by the bridge to a scripted fake.
+/// Glimmer's UI-thread `State` in a headless window, fed by the bridge to a scripted fake.
 pub struct App {
     pub ui: Runtime<State>,
     pub fake: FakeGlazeWm,
@@ -116,7 +116,7 @@ pub struct App {
 impl App {
     /// Starts the real library with the tray popup (the app's main window) as its view.
     pub fn start(monitors: Vec<Value>, settings: &str, config: &str) -> Self {
-        let mut app = Self::launch(glaze_hud::app_spec(), tray_popup::SIZE, monitors, settings, config);
+        let mut app = Self::launch(glimmer::app_spec(), tray_popup::SIZE, monitors, settings, config);
         // `tray_popup::open` fits the window to its content before showing it.
         let size = app.ui.state.core.snapshot().map_or(tray_popup::SIZE, tray_popup::size);
         app.ui.set_viewport(size, 1.0);
@@ -125,7 +125,7 @@ impl App {
 
     /// Starts the real library with the board as its view, opened as the tray menu opens it.
     pub fn board(monitors: Vec<Value>, settings: &str, config: &str) -> Self {
-        let spec = AppSpec::new("glaze-hud board", board::SIZE, State::default, board::view);
+        let spec = AppSpec::new("Glimmer board", board::SIZE, State::default, board::view);
         let mut app = Self::launch(spec, board::SIZE, monitors, settings, config);
         app.ui.update(|state, _| state.reset_board());
         app.ui.frame(0.0);
@@ -144,8 +144,8 @@ impl App {
         let fake = FakeGlazeWm::start();
         fake.set_monitors(monitors);
         let (sink, events) = mpsc::channel();
-        let core = glaze_hud::start(fake.url(), move |event| drop(sink.send(event)))
-            .expect("start glaze-hud")
+        let core = glimmer::start(fake.url(), move |event| drop(sink.send(event)))
+            .expect("start Glimmer")
             .with_settings_file(settings_path);
         let ui = rune::App::new(spec)
             .init(move || State::new(core, None))
@@ -180,7 +180,7 @@ impl App {
                 self.pump();
                 self.ui.state.core.snapshot().is_some_and(&matches)
             }),
-            "glaze-hud did not apply {description}"
+            "Glimmer did not apply {description}"
         );
     }
 

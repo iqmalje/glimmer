@@ -44,9 +44,9 @@ fn assignments_round_trip_as_exact_manage_rules() {
 #[test]
 fn preserves_bytes_around_an_existing_block() {
     let prefix =
-        "\u{feff}window_rules: # café\r\n    - commands: [ignore]\r\n    # glaze-hud:begin  \r\n";
+        "\u{feff}window_rules: # café\r\n    - commands: [ignore]\r\n    # glimmer:begin  \r\n";
     let body = "    - commands: ['move --workspace 3']\r\n      on: [manage]\r\n      match: [{window_process: {equals: slack}}]\r\n";
-    let suffix = "    # glaze-hud:end \r\n    - commands: [ignore] # mine\r\nworkspaces: []";
+    let suffix = "    # glimmer:end \r\n    - commands: [ignore] # mine\r\nworkspaces: []";
     let original = format!("{prefix}{body}{suffix}");
     assert_eq!(
         read_assignments(&original).unwrap(),
@@ -130,7 +130,7 @@ fn rejects_workspace_names_that_cannot_be_one_command_argument() {
 #[test]
 fn creates_missing_list_without_touching_other_sections() {
     let original =
-        "other:\n  window_rules: []\n  note: |\n    # glaze-hud:begin\n    # glaze-hud:end";
+        "other:\n  window_rules: []\n  note: |\n    # glimmer:begin\n    # glimmer:end";
     let edited = write_assignments(original, &assignments()).unwrap();
     assert!(edited.contains(original));
     assert_eq!(
@@ -144,7 +144,7 @@ fn creates_missing_list_without_touching_other_sections() {
 #[test]
 fn appends_after_a_multiline_hand_written_rule() {
     let original =
-        "window_rules:\n  - commands:\n      - |-\n        custom\n        # glaze-hud:begin\n";
+        "window_rules:\n  - commands:\n      - |-\n        custom\n        # glimmer:begin\n";
     let edited = write_assignments(original, &assignments()).unwrap();
     assert!(edited.starts_with(original));
     assert_eq!(
@@ -167,28 +167,28 @@ fn reads_the_managed_block_in_isolation() {
 fn rejects_malformed_blocks_on_read_and_write() {
     let rule = "  - commands: ['move --workspace 1']\n    match: [{window_process: {equals: code}}]\n    on: [manage]\n";
     for body in [
-        "  # glaze-hud:begin\n".to_string(),
-        "  # glaze-hud:end\n".to_string(),
-        "  # glaze-hud:end\n  # glaze-hud:begin\n".to_string(),
-        "  # glaze-hud:begin\n  # glaze-hud:begin\n  # glaze-hud:end\n".to_string(),
-        "  # glaze-hud:begin\nkeybindings: []\n  # glaze-hud:end\n".to_string(),
-        format!("  # glaze-hud:begin\n{rule}{rule}  # glaze-hud:end\n"),
-        format!("  # glaze-hud:begin\n{rule}    extra: true\n  # glaze-hud:end\n"),
+        "  # glimmer:begin\n".to_string(),
+        "  # glimmer:end\n".to_string(),
+        "  # glimmer:end\n  # glimmer:begin\n".to_string(),
+        "  # glimmer:begin\n  # glimmer:begin\n  # glimmer:end\n".to_string(),
+        "  # glimmer:begin\nkeybindings: []\n  # glimmer:end\n".to_string(),
+        format!("  # glimmer:begin\n{rule}{rule}  # glimmer:end\n"),
+        format!("  # glimmer:begin\n{rule}    extra: true\n  # glimmer:end\n"),
         format!(
-            "  # glaze-hud:begin\n{}  # glaze-hud:end\n",
+            "  # glimmer:begin\n{}  # glimmer:end\n",
             rule.replace("workspace 1']", "workspace 1', 'close']")
         ),
-        "  - commands: [ignore]\n  # glaze-hud:begin\n  # glaze-hud:end\n    on: [manage]\n"
+        "  - commands: [ignore]\n  # glimmer:begin\n  # glimmer:end\n    on: [manage]\n"
             .to_string(),
         format!(
-            "  # glaze-hud:begin\n{}  # glaze-hud:end\n",
+            "  # glimmer:begin\n{}  # glimmer:end\n",
             rule.replace("equals:", "regex:")
         ),
         format!(
-            "  # glaze-hud:begin\n{}  # glaze-hud:end\n",
+            "  # glimmer:begin\n{}  # glimmer:end\n",
             rule.replace("workspace 1", "workspace 1 --direction left")
         ),
-        "  # glaze-hud:begin\n  - commands: [\n  # glaze-hud:end\n".to_string(),
+        "  # glimmer:begin\n  - commands: [\n  # glimmer:end\n".to_string(),
     ] {
         let original = format!("window_rules:\n{body}");
         assert!(read_assignments(&original).is_err(), "{original}");
@@ -219,7 +219,7 @@ fn selects_the_active_config_path() {
 fn failed_reload_restores_the_latest_backup_and_reloads_again() -> Result<()> {
     let dir = tempdir()?;
     let path = dir.path().join("custom.yaml");
-    let backup = dir.path().join("custom.yaml.glaze-hud.bak");
+    let backup = dir.path().join("custom.yaml.glimmer.bak");
     fs::write(&path, "# first revision\n")?;
     let config = RulesFile::from_paths(Some(path.clone()), None)?;
     config.save(&assignments(), || Ok(()))?;
@@ -263,7 +263,7 @@ fn rollback_leaves_a_config_edited_during_the_reload() -> Result<()> {
         })
         .unwrap_err();
     assert!(format!("{error:#}").contains("changed"), "{error:#}");
-    assert_eq!(calls, 1, "no second reload of a file glaze-hud didn't restore");
+    assert_eq!(calls, 1, "no second reload of a file Glimmer didn't restore");
     assert_eq!(fs::read_to_string(&path)?, edited);
     Ok(())
 }
@@ -273,7 +273,7 @@ fn rollback_leaves_a_config_edited_during_the_reload() -> Result<()> {
 fn malformed_save_leaves_config_and_backup_alone() -> Result<()> {
     let dir = tempdir()?;
     let path = dir.path().join("config.yaml");
-    let original = "window_rules:\n  # glaze-hud:begin\n";
+    let original = "window_rules:\n  # glimmer:begin\n";
     fs::write(&path, original)?;
     let config = RulesFile::from_paths(Some(path.clone()), None)?;
     assert!(

@@ -1,7 +1,7 @@
 //! Scenarios 6–8 observe the tray icon, tray popup and tray menu.
 
-use glaze_hud::fake_glazewm::FakeGlazeWm;
-use glaze_hud::tray::MenuAction;
+use glimmer::fake_glazewm::FakeGlazeWm;
+use glimmer::tray::MenuAction;
 use serde_json::json;
 
 use crate::lifecycle::RunningApp;

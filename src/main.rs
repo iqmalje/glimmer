@@ -1,20 +1,20 @@
-//! glaze-hud entry point: sets up logging, keeps one instance, and runs the app from the library.
+//! Glimmer entry point: sets up logging, keeps one instance, and runs the app from the library.
 
 // A GUI-subsystem executable: launched from GlazeWM or a shell, no console window opens.
 #![windows_subsystem = "windows"]
 
-use glaze_hud::settings::Settings;
-use glaze_hud::{Core, State, bridge, tray, tray_popup};
+use glimmer::settings::Settings;
+use glimmer::{Core, State, bridge, tray, tray_popup};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    if !rune::single_instance("dev.glaze-hud") {
-        tracing::info!("glaze-hud is already running");
+    if !rune::single_instance("dev.glimmer") {
+        tracing::info!("Glimmer is already running");
         return Ok(());
     }
-    let mut app = rune::App::new(glaze_hud::app_spec())
+    let mut app = rune::App::new(glimmer::app_spec())
         .window_options(rune::WindowOptions {
             borderless: true,
             transparent: true,
@@ -29,7 +29,7 @@ fn main() -> anyhow::Result<()> {
         .windowless();
     let handle = app.handle();
     let hidden = rune::WindowOptions { visible: false, ..Default::default() };
-    let board_spec = rune::AppSpec::new("glaze-hud board", glaze_hud::board::SIZE, State::default, glaze_hud::board::view);
+    let board_spec = rune::AppSpec::new("Glimmer board", glimmer::board::SIZE, State::default, glimmer::board::view);
     let (board_app, board) = app.window(rune::WindowSpec::new("board", board_spec).options(hidden));
     let settings_path = Settings::default_path()?;
     let menu = Core::default().with_settings_file(settings_path.clone()).menu();
@@ -46,14 +46,14 @@ fn main() -> anyhow::Result<()> {
         },
     )?;
     // Bridge events reach the UI-owned core in order through Rune's update queue.
-    let core = glaze_hud::start(bridge::url_from_env(), move |event| {
+    let core = glimmer::start(bridge::url_from_env(), move |event| {
         handle.update(move |state: &mut State, tx| state.apply(event, tx));
     })?
     .with_settings_file(settings_path);
     app.init(move || {
         let mut state = State::new(core, Some(tray));
         state.board = Some(board);
-        state.huds = glaze_hud::hud::Huds::native();
+        state.huds = glimmer::hud::Huds::native();
         state.board_app = Some(board_app);
         state
     })

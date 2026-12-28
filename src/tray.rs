@@ -21,7 +21,7 @@ pub enum MenuAction {
     ReloadConfig,
     /// Open the board.
     DefaultApps,
-    /// Quit glaze-hud.
+    /// Quit Glimmer.
     Quit,
 }
 
@@ -70,8 +70,8 @@ pub fn create(
     on_menu: impl Fn(MenuAction) + Send + Sync + 'static,
 ) -> Result<Tray> {
     let icon = TrayIcon::rgba(TILE, TILE, tile("-"));
-    let spec = TraySpec::new("dev.glaze-hud", "glaze-hud", icon)
-        .tooltip("glaze-hud: connecting to GlazeWM")
+    let spec = TraySpec::new("dev.glimmer", "Glimmer", icon)
+        .tooltip("Glimmer: connecting to GlazeWM")
         .menu(menu_items(state));
     Tray::new(spec, move |event| {
         match event {

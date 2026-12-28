@@ -1,6 +1,6 @@
-//! glaze-hud: a Rune companion app for GlazeWM.
+//! Glimmer: a Rune companion app for GlazeWM.
 //!
-//! The spec (`docs/specs/glaze-hud.md`) describes what this becomes. Everything testable lives in
+//! The spec (`docs/specs/glimmer.md`) describes what this becomes. Everything testable lives in
 //! this library so `tests/` can drive it; `main.rs` only launches it.
 
 pub mod board;
@@ -120,7 +120,7 @@ impl Default for State {
 
 /// Builds the app's window spec.
 pub fn app_spec() -> AppSpec<State> {
-    AppSpec::new("glaze-hud", tray_popup::SIZE, State::default, tray_popup::view)
+    AppSpec::new("Glimmer", tray_popup::SIZE, State::default, tray_popup::view)
 }
 
 /// Connects to GlazeWM at `url` and returns the core for the UI thread to own. `deliver` gets every

@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::ops::Range;
 use tree_sitter::{Node, Parser};
 
-pub(super) const BEGIN: &str = "# glaze-hud:begin";
-pub(super) const END: &str = "# glaze-hud:end";
+pub(super) const BEGIN: &str = "# glimmer:begin";
+pub(super) const END: &str = "# glimmer:end";
 
 /// The only source range the editor may replace, plus its surrounding YAML layout.
 pub(super) struct Block {
@@ -292,7 +292,7 @@ impl Block {
             }
         };
         let rules: Vec<Rule> =
-            serde_yaml_ng::from_str(yaml).context("invalid glaze-hud managed rules")?;
+            serde_yaml_ng::from_str(yaml).context("invalid Glimmer managed rules")?;
         for rule in rules {
             let (app, workspace) = rule.into_assignment()?;
             ensure!(
@@ -460,6 +460,6 @@ fn marker_range(root: Node<'_>, text: &str, section: Range<usize>) -> Result<Opt
     match markers.as_slice() {
         [] => Ok(None),
         [(BEGIN, begin), (END, end)] => Ok(Some(begin.end..end.start)),
-        _ => bail!("expected one ordered pair of glaze-hud marker comments inside window_rules"),
+        _ => bail!("expected one ordered pair of Glimmer marker comments inside window_rules"),
     }
 }

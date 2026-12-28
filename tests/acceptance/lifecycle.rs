@@ -4,8 +4,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use glaze_hud::fake_glazewm::FakeGlazeWm;
-use glaze_hud::{BridgeEvent, Core, Effect};
+use glimmer::fake_glazewm::FakeGlazeWm;
+use glimmer::{BridgeEvent, Core, Effect};
 use serde_json::json;
 
 use crate::support::{one_monitor, wait_until};
@@ -21,7 +21,7 @@ impl<'a> RunningApp<'a> {
     /// Starts the library and applies its events without creating native windows.
     pub fn start(fake: &'a FakeGlazeWm) -> Self {
         let (sink, events) = mpsc::channel();
-        let core = glaze_hud::start(fake.url(), move |event| drop(sink.send(event))).unwrap();
+        let core = glimmer::start(fake.url(), move |event| drop(sink.send(event))).unwrap();
         Self { fake, core, events }
     }
 
@@ -75,9 +75,9 @@ fn starting_before_glazewm_connects_when_it_starts_and_shows_the_tooltip() {
     app.expect_tooltip("Workspace 4");
 }
 
-/// The exit event quits glaze-hud and ends its bridge thread.
+/// The exit event quits Glimmer and ends its bridge thread.
 #[test]
-fn application_exiting_quits_glaze_hud() {
+fn application_exiting_quits_glimmer() {
     let fake = FakeGlazeWm::start();
     fake.set_monitors(one_monitor(3, 1, &[]));
     let mut app = RunningApp::start(&fake);

@@ -1,4 +1,4 @@
-//! The `Bridge`: glaze-hud's one connection to GlazeWM's IPC, on its own thread.
+//! The `Bridge`: Glimmer's one connection to GlazeWM's IPC, on its own thread.
 //!
 //! It subscribes to the spec's events, re-queries the monitors tree after each one, and hands
 //! every new `Snapshot` to its sink in order. It sends commands from its command channel on the
@@ -27,7 +27,7 @@ use crate::snapshot::Snapshot;
 pub const DEFAULT_URL: &str = "ws://127.0.0.1:6123";
 
 /// The environment variable that overrides `DEFAULT_URL`.
-pub const URL_ENV: &str = "GLAZE_HUD_IPC_URL";
+pub const URL_ENV: &str = "GLIMMER_IPC_URL";
 
 /// The events the bridge subscribes to (the spec's list).
 const EVENTS: &str = "workspace_activated workspace_deactivated workspace_updated focus_changed \
@@ -87,7 +87,7 @@ pub fn spawn(
 ) -> Result<(Sender<Request>, JoinHandle<()>)> {
     let (commands, queued) = channel::<Request>();
     let thread = thread::Builder::new()
-        .name("glaze-hud-bridge".into())
+        .name("glimmer-bridge".into())
         .spawn(move || {
             let mut backoff = MIN_BACKOFF;
             loop {
@@ -135,7 +135,7 @@ fn answer((command, reply): Request, result: Result<(), String>, sink: &mut dyn 
 enum End {
     /// GlazeWM announced `application_exiting`.
     Exiting,
-    /// Every sender of the command channel is gone, so glaze-hud is quitting.
+    /// Every sender of the command channel is gone, so Glimmer is quitting.
     Stopped,
 }
 

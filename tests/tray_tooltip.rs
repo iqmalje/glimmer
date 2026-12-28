@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use glaze_hud::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
-use glaze_hud::{BridgeEvent, Core, Effect};
+use glimmer::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
+use glimmer::{BridgeEvent, Core, Effect};
 use serde_json::{Value, json};
 
 /// One monitor with workspaces 1 to 4, `focused` holding focus and window 7 on `holder`.
@@ -26,7 +26,7 @@ fn one_monitor(focused: &str) -> Vec<Value> {
     monitor_with(focused, focused)
 }
 
-/// glaze-hud's core, owned by the test thread as the UI thread owns it in the app.
+/// Glimmer's core, owned by the test thread as the UI thread owns it in the app.
 struct Ui {
     core: Core,
     events: Receiver<BridgeEvent>,
@@ -36,10 +36,10 @@ struct Ui {
 }
 
 impl Ui {
-    /// Starts glaze-hud against `fake`.
+    /// Starts Glimmer against `fake`.
     fn start(fake: &FakeGlazeWm) -> Self {
         let (tx, events) = channel();
-        let core = glaze_hud::start(fake.url(), move |e| {
+        let core = glimmer::start(fake.url(), move |e| {
             let _ = tx.send(e);
         })
         .unwrap();
@@ -73,7 +73,7 @@ impl Ui {
     }
 
     /// Waits for the core's snapshot to satisfy `matches`.
-    fn snapshot(&mut self, matches: impl Fn(&glaze_hud::snapshot::Snapshot) -> bool) -> bool {
+    fn snapshot(&mut self, matches: impl Fn(&glimmer::snapshot::Snapshot) -> bool) -> bool {
         self.until(|ui| ui.core.snapshot().is_some_and(&matches))
     }
 }
@@ -99,7 +99,7 @@ fn a_window_move_on_the_focused_workspace_reaches_the_core() {
     assert!(ui.tooltip("Workspace 1"));
     fake.set_monitors(monitor_with("1", "3"));
     fake.push_event(json!({"eventType": "focused_container_moved"}));
-    let window_on = |s: &glaze_hud::snapshot::Snapshot, name: &str| {
+    let window_on = |s: &glimmer::snapshot::Snapshot, name: &str| {
         s.monitors[0].workspaces.iter().any(|w| w.name == name && w.windows.iter().any(|w| w.handle == 7))
     };
     assert!(ui.snapshot(|s| window_on(s, "3")));
@@ -155,7 +155,7 @@ fn quits_on_application_exiting() {
 /// A headless popup over a UI-owned `State` fed by the fake GlazeWM.
 mod popup {
     use super::*;
-    use glaze_hud::{State, tray_popup};
+    use glimmer::{State, tray_popup};
     use rune::{Env, Key, KeyEvent, Runtime};
 
     fn open_popup(fake: &FakeGlazeWm) -> Runtime<State> {
@@ -272,7 +272,7 @@ mod popup {
 
 #[test]
 fn pause_tiling_sends_the_toggle_and_the_check_follows_pause_changed() {
-    use glaze_hud::tray::MenuAction;
+    use glimmer::tray::MenuAction;
     let fake = FakeGlazeWm::start();
     fake.set_monitors(one_monitor("1"));
     let mut ui = Ui::start(&fake);
@@ -287,7 +287,7 @@ fn pause_tiling_sends_the_toggle_and_the_check_follows_pause_changed() {
 
 #[test]
 fn reload_sends_wm_reload_config() {
-    use glaze_hud::tray::MenuAction;
+    use glimmer::tray::MenuAction;
     let fake = FakeGlazeWm::start();
     fake.set_monitors(one_monitor("1"));
     let mut ui = Ui::start(&fake);
@@ -327,6 +327,6 @@ fn tray_badge_uses_short_names_or_the_workspace_number() {
             _ => None,
         }).unwrap();
         assert_eq!(view.label, label);
-        assert_ne!(glaze_hud::tray::tile(label), glaze_hud::tray::tile("-"));
+        assert_ne!(glimmer::tray::tile(label), glimmer::tray::tile("-"));
     }
 }

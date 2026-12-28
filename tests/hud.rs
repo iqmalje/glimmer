@@ -4,10 +4,10 @@
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use glaze_hud::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
-use glaze_hud::hud::{self, Hud, Huds};
-use glaze_hud::snapshot::Snapshot;
-use glaze_hud::{BridgeEvent, Core, Effect};
+use glimmer::fake_glazewm::{FakeGlazeWm, monitor, window, workspace};
+use glimmer::hud::{self, Hud, Huds};
+use glimmer::snapshot::Snapshot;
+use glimmer::{BridgeEvent, Core, Effect};
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ fn screen(id: &str, x: i32, names: &[&str], shown: &str, focus: bool, windows: &
     monitor(id, id, (x, 0, 1920, 1080), focus, workspaces)
 }
 
-/// glaze-hud's core and HUDs, owned by the test thread as the UI thread owns them in the app.
+/// Glimmer's core and HUDs, owned by the test thread as the UI thread owns them in the app.
 struct Ui {
     core: Core,
     huds: Huds,
@@ -33,13 +33,13 @@ struct Ui {
 }
 
 impl Ui {
-    /// Starts glaze-hud against `fake` with settings file text `settings`.
+    /// Starts Glimmer against `fake` with settings file text `settings`.
     fn start(fake: &FakeGlazeWm, settings: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         std::fs::write(&path, settings).unwrap();
         let (tx, events) = channel();
-        let core = glaze_hud::start(fake.url(), move |e| {
+        let core = glimmer::start(fake.url(), move |e| {
             let _ = tx.send(e);
         })
         .unwrap()
@@ -82,7 +82,7 @@ impl Ui {
 fn publish(fake: &FakeGlazeWm, ui: &mut Ui, monitors: Vec<Value>, event: &str, done: impl Fn(&Snapshot) -> bool) {
     fake.set_monitors(monitors);
     fake.push_event(json!({ "eventType": event }));
-    assert!(ui.until(done), "glaze-hud did not apply the {event} snapshot");
+    assert!(ui.until(done), "Glimmer did not apply the {event} snapshot");
 }
 
 /// Whether workspace `name` holds focus.

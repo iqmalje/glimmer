@@ -1,8 +1,8 @@
-//! The `Snapshot`: glaze-hud's picture of GlazeWM, built from `query monitors` and `query paused`.
+//! The `Snapshot`: Glimmer's picture of GlazeWM, built from `query monitors` and `query paused`.
 
 use serde_json::Value;
 
-/// glaze-hud's current picture of GlazeWM.
+/// Glimmer's current picture of GlazeWM.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// Monitors in GlazeWM's order.
