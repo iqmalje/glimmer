@@ -12,7 +12,7 @@ A Windows companion app for GlazeWM, built with Rune (github.com/anomalyco/rune)
 - Acceptance scenarios too: `cargo test --features acceptance` (they live in `tests/acceptance/`, wired through `tests/acceptance.rs`, and fail until the feature lands)
 - Run: `cargo run` (needs GlazeWM running to show anything useful)
 - Lint: `cargo clippy --all-targets`
-- Rune is large. Set `CARGO_TARGET_DIR=C:\Users\iqmal\.cargo-target\glaze-hud` so every worktree reuses one build.
+- Rune is large. Set `CARGO_TARGET_DIR=%USERPROFILE%\.cargo-target\glaze-hud` so every worktree reuses one build.
 
 ## Rune
 
